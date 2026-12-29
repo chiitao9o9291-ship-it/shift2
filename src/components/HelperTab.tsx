@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react';
 import {
   HELPER_COLORS,
   TRAVEL_MODE_LABELS,
+  type DailyHelperShift,
   type Helper,
+  type HelperMaster,
   type LatLng,
   type TravelMode,
 } from '../types/domain';
+import { formatJapaneseDate } from '../lib/date';
 import { parseTimeToMin } from '../lib/time';
 import {
   IconBicycle,
@@ -23,11 +26,14 @@ import {
 } from './Icons';
 
 interface HelperTabProps {
-  helpers: Helper[];
+  selectedDate: string;
+  helperMasters: HelperMaster[];
+  dayHelpers: Helper[];
   pendingPickedLoc: { token: number; location: LatLng } | null;
   onConsumePickedLoc: () => void;
-  onSaveHelper: (helper: Helper) => void;
-  onRequestDeleteHelper: (helper: Helper) => void;
+  onSaveHelper: (helper: HelperMaster) => void;
+  onUpdateDailyShift: (helperId: string, shift: DailyHelperShift) => void;
+  onRequestDeleteHelper: (helper: HelperMaster) => void;
   onStartPinPick: (
     label: string,
     helperId: string | undefined,
@@ -44,10 +50,13 @@ function ModeIcon({ mode }: { mode: TravelMode }) {
 }
 
 export function HelperTab({
-  helpers,
+  selectedDate,
+  helperMasters,
+  dayHelpers,
   pendingPickedLoc,
   onConsumePickedLoc,
   onSaveHelper,
+  onUpdateDailyShift,
   onRequestDeleteHelper,
   onStartPinPick,
   onRequestLoadDummy,
@@ -55,8 +64,8 @@ export function HelperTab({
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
-  const [availableStart, setAvailableStart] = useState('09:00');
-  const [availableEnd, setAvailableEnd] = useState('17:00');
+  const [defaultAvailableStart, setDefaultAvailableStart] = useState('09:00');
+  const [defaultAvailableEnd, setDefaultAvailableEnd] = useState('17:00');
   const [travelMode, setTravelMode] = useState<TravelMode>('bicycle');
   const [baseLocation, setBaseLocation] = useState<LatLng | null>(null);
   const [baseLabel, setBaseLabel] = useState('');
@@ -72,8 +81,8 @@ export function HelperTab({
   const openNewForm = () => {
     setEditingId(null);
     setName('');
-    setAvailableStart('09:00');
-    setAvailableEnd('17:00');
+    setDefaultAvailableStart('09:00');
+    setDefaultAvailableEnd('17:00');
     setTravelMode('bicycle');
     setBaseLocation(null);
     setBaseLabel('');
@@ -81,11 +90,11 @@ export function HelperTab({
     setFormOpen(true);
   };
 
-  const openEditForm = (helper: Helper) => {
+  const openEditForm = (helper: HelperMaster) => {
     setEditingId(helper.id);
     setName(helper.name);
-    setAvailableStart(helper.availableStart);
-    setAvailableEnd(helper.availableEnd);
+    setDefaultAvailableStart(helper.defaultAvailableStart);
+    setDefaultAvailableEnd(helper.defaultAvailableEnd);
     setTravelMode(helper.travelMode);
     setBaseLocation(helper.baseLocation);
     setBaseLabel(helper.baseLabel || '');
@@ -106,10 +115,10 @@ export function HelperTab({
       setError('ヘルパーの名前または記号を入力してください。');
       return;
     }
-    const startMin = parseTimeToMin(availableStart);
-    const endMin = parseTimeToMin(availableEnd);
+    const startMin = parseTimeToMin(defaultAvailableStart);
+    const endMin = parseTimeToMin(defaultAvailableEnd);
     if (startMin === null || endMin === null) {
-      setError('稼働時間帯を正しく入力してください。');
+      setError('標準の稼働時間帯を正しく入力してください。');
       return;
     }
     if (startMin >= endMin) {
@@ -117,25 +126,30 @@ export function HelperTab({
       return;
     }
 
-    const existing = editingId ? helpers.find((h) => h.id === editingId) : undefined;
-    const saved: Helper = {
+    const existing = editingId ? helperMasters.find((h) => h.id === editingId) : undefined;
+    const saved: HelperMaster = {
       id: existing ? existing.id : `helper_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: trimmedName,
-      availableStart,
-      availableEnd,
+      defaultAvailableStart,
+      defaultAvailableEnd,
       travelMode,
       baseLocation,
       baseLabel: baseLabel.trim(),
-      color: existing ? existing.color : HELPER_COLORS[helpers.length % HELPER_COLORS.length],
+      color: existing ? existing.color : HELPER_COLORS[helperMasters.length % HELPER_COLORS.length],
     };
     onSaveHelper(saved);
     closeForm();
   };
 
+  const workingCount = dayHelpers.filter((h) => h.working !== false).length;
+  const dateLabel = formatJapaneseDate(selectedDate);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
       <div className="section-header">
-        <h2 className="section-title">ヘルパー一覧（{helpers.length}名）</h2>
+        <h2 className="section-title">
+          {dateLabel} の稼働（{workingCount} / {helperMasters.length}名）
+        </h2>
         {!formOpen && (
           <button
             id="btn-add-helper"
@@ -153,7 +167,7 @@ export function HelperTab({
         <form className="form-card" onSubmit={handleSubmit} noValidate>
           <h3 className="form-title">
             <IconUsers size={17} />
-            <span>{editingId ? 'ヘルパーを編集' : 'ヘルパーを新規登録'}</span>
+            <span>{editingId ? 'ヘルパー共通情報を編集' : 'ヘルパーを新規登録'}</span>
           </h3>
 
           <div className="form-field">
@@ -176,30 +190,30 @@ export function HelperTab({
           </div>
 
           <div className="form-field">
-            <span className="form-label">稼働可能時間帯</span>
+            <span className="form-label">標準の稼働時間帯（他の日の初期値）</span>
             <div className="time-range-row">
               <input
                 id="helper-start-input"
-                aria-label="稼働開始時刻"
+                aria-label="標準の稼働開始時刻"
                 className="input tabular"
                 type="time"
-                value={availableStart}
-                onChange={(e) => setAvailableStart(e.target.value)}
+                value={defaultAvailableStart}
+                onChange={(e) => setDefaultAvailableStart(e.target.value)}
               />
               <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>〜</span>
               <input
                 id="helper-end-input"
-                aria-label="稼働終了時刻"
+                aria-label="標準の稼働終了時刻"
                 className="input tabular"
                 type="time"
-                value={availableEnd}
-                onChange={(e) => setAvailableEnd(e.target.value)}
+                value={defaultAvailableEnd}
+                onChange={(e) => setDefaultAvailableEnd(e.target.value)}
               />
             </div>
           </div>
 
           <div className="form-field">
-            <span className="form-label">移動手段</span>
+            <span className="form-label">移動手段（共通）</span>
             <div className="mode-grid" role="radiogroup" aria-label="移動手段">
               {(['walk', 'bicycle', 'car'] as TravelMode[]).map((mode) => (
                 <button
@@ -218,7 +232,7 @@ export function HelperTab({
           </div>
 
           <div className="form-field">
-            <span className="form-label">出発拠点（地図ピン）</span>
+            <span className="form-label">出発拠点（共通・地図ピン）</span>
             <div className="pin-box">
               <div className="pin-status-row">
                 {baseLocation ? (
@@ -252,7 +266,11 @@ export function HelperTab({
                 }
               >
                 <IconPin size={16} />
-                <span>{baseLocation ? '地図上で出発拠点を変更する' : '地図をタップして出発拠点を設定'}</span>
+                <span>
+                  {baseLocation
+                    ? '地図上で出発拠点を変更する'
+                    : '地図をタップして出発拠点を設定'}
+                </span>
               </button>
               <input
                 id="helper-base-label"
@@ -278,20 +296,20 @@ export function HelperTab({
             </button>
             <button id="btn-save-helper" type="submit" className="btn btn-primary">
               <IconCheck size={16} />
-              <span>{editingId ? '変更を保存' : 'ヘルパーを登録'}</span>
+              <span>{editingId ? '共通情報を保存' : 'ヘルパーを登録'}</span>
             </button>
           </div>
         </form>
       )}
 
-      {helpers.length === 0 && !formOpen ? (
+      {helperMasters.length === 0 && !formOpen ? (
         <div className="empty-state">
           <span className="empty-icon">
             <IconUsers size={24} />
           </span>
           <p className="empty-title">ヘルパーがまだ登録されていません</p>
           <p className="empty-desc">
-            担当ヘルパーの稼働時間と出発拠点を登録するか、ダミーデータを読み込んで動作をお試しください。
+            担当ヘルパーの基本情報（移動手段・出発拠点）を登録すると、全日付で共通利用できます。まずはダミーデータで試すこともできます。
           </p>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'center' }}>
             <button type="button" className="btn btn-primary" onClick={openNewForm}>
@@ -306,61 +324,150 @@ export function HelperTab({
         </div>
       ) : (
         <div className="entity-list">
-          {helpers.map((helper) => (
-            <article key={helper.id} className="entity-card">
-              <div className="entity-card-top">
-                <div className="entity-title-row">
-                  <span className="color-dot" style={{ background: helper.color }} />
-                  <span className="entity-name">{helper.name}</span>
-                  <span className="badge badge-neutral">
-                    <ModeIcon mode={helper.travelMode} />
-                    <span>{TRAVEL_MODE_LABELS[helper.travelMode]}</span>
-                  </span>
+          {helperMasters.map((master) => {
+            const resolved = dayHelpers.find((h) => h.id === master.id);
+            const isWorking = resolved ? resolved.working !== false : true;
+            const availStart = resolved ? resolved.availableStart : master.defaultAvailableStart;
+            const availEnd = resolved ? resolved.availableEnd : master.defaultAvailableEnd;
+
+            return (
+              <article
+                key={master.id}
+                className={`entity-card${!isWorking ? ' entity-card-off' : ''}`}
+              >
+                <div className="entity-card-top">
+                  <div className="entity-title-row">
+                    <span className="color-dot" style={{ background: master.color }} />
+                    <span className="entity-name">{master.name}</span>
+                    <span className="badge badge-neutral">
+                      <ModeIcon mode={master.travelMode} />
+                      <span>{TRAVEL_MODE_LABELS[master.travelMode]}</span>
+                    </span>
+                  </div>
+                  {master.baseLocation ? (
+                    <span className="badge badge-safe">
+                      <IconHome size={12} />
+                      <span>拠点設定済</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="pin-missing-btn"
+                      onClick={() =>
+                        onStartPinPick(master.name + ' の出発拠点', master.id, null, false)
+                      }
+                    >
+                      <IconPin size={13} />
+                      <span>拠点未設定・地図で置く</span>
+                    </button>
+                  )}
                 </div>
-                {helper.baseLocation ? (
-                  <span className="badge badge-safe">
-                    <IconHome size={12} />
-                    <span>拠点設定済</span>
-                  </span>
-                ) : (
+
+                {master.baseLabel && (
+                  <div className="entity-meta">
+                    <span>拠点：{master.baseLabel}</span>
+                  </div>
+                )}
+
+                <div className="day-shift-box">
+                  <div className="day-shift-head">
+                    <span className="day-shift-label">{dateLabel} のシフト</span>
+                    <div className="shift-toggle-group" role="group" aria-label={`${master.name}の出勤設定`}>
+                      <button
+                        id={`shift-work-${master.id}`}
+                        type="button"
+                        className={`shift-toggle-btn${isWorking ? ' active-work' : ''}`}
+                        onClick={() =>
+                          onUpdateDailyShift(master.id, {
+                            helperId: master.id,
+                            working: true,
+                            availableStart: availStart,
+                            availableEnd: availEnd,
+                          })
+                        }
+                      >
+                        出勤
+                      </button>
+                      <button
+                        id={`shift-off-${master.id}`}
+                        type="button"
+                        className={`shift-toggle-btn${!isWorking ? ' active-off' : ''}`}
+                        onClick={() =>
+                          onUpdateDailyShift(master.id, {
+                            helperId: master.id,
+                            working: false,
+                            availableStart: availStart,
+                            availableEnd: availEnd,
+                          })
+                        }
+                      >
+                        休み
+                      </button>
+                    </div>
+                  </div>
+
+                  {isWorking ? (
+                    <div className="time-range-row">
+                      <input
+                        aria-label={`${master.name}の稼働開始時刻`}
+                        className="input tabular"
+                        style={{ minHeight: '38px', padding: '4px 8px' }}
+                        type="time"
+                        value={availStart}
+                        onChange={(e) =>
+                          onUpdateDailyShift(master.id, {
+                            helperId: master.id,
+                            working: true,
+                            availableStart: e.target.value,
+                            availableEnd: availEnd,
+                          })
+                        }
+                      />
+                      <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>〜</span>
+                      <input
+                        aria-label={`${master.name}の稼働終了時刻`}
+                        className="input tabular"
+                        style={{ minHeight: '38px', padding: '4px 8px' }}
+                        type="time"
+                        value={availEnd}
+                        onChange={(e) =>
+                          onUpdateDailyShift(master.id, {
+                            helperId: master.id,
+                            working: true,
+                            availableStart: availStart,
+                            availableEnd: e.target.value,
+                          })
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <span className="form-hint">
+                      この日はお休みのため、ルート割り当て対象外です。
+                    </span>
+                  )}
+                </div>
+
+                <div className="entity-actions">
                   <button
                     type="button"
-                    className="pin-missing-btn"
-                    onClick={() => onStartPinPick(helper.name + ' の出発拠点', helper.id, null, false)}
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => openEditForm(master)}
                   >
-                    <IconPin size={13} />
-                    <span>拠点未設定・地図で置く</span>
+                    <IconEdit size={14} />
+                    <span>共通情報を編集</span>
                   </button>
-                )}
-              </div>
-
-              <div className="entity-meta tabular">
-                <span>
-                  稼働：{helper.availableStart} 〜 {helper.availableEnd}
-                </span>
-                {helper.baseLabel && <span>拠点：{helper.baseLabel}</span>}
-              </div>
-
-              <div className="entity-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => openEditForm(helper)}
-                >
-                  <IconEdit size={14} />
-                  <span>編集</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger-outline btn-sm"
-                  onClick={() => onRequestDeleteHelper(helper)}
-                >
-                  <IconTrash size={14} />
-                  <span>削除</span>
-                </button>
-              </div>
-            </article>
-          ))}
+                  <button
+                    type="button"
+                    className="btn btn-danger-outline btn-sm"
+                    onClick={() => onRequestDeleteHelper(master)}
+                  >
+                    <IconTrash size={14} />
+                    <span>削除</span>
+                  </button>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
     </div>

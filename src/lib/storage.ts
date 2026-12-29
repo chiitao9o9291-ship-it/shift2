@@ -2,28 +2,34 @@ import {
   DEFAULT_SETTINGS,
   HELPER_COLORS,
   type AppState,
-  type Helper,
+  type ClientMaster,
+  type CompatibilityLevel,
+  type DailyHelperShift,
+  type DailyPlan,
+  type DailyVisit,
+  type HelperMaster,
   type LatLng,
   type RoutePlanResult,
   type TravelMode,
   type TravelSettings,
-  type Visit,
 } from '../types/domain';
 import { sanitizeSettings } from './distance';
+import { getTodayDateKey, parseDateKey } from './date';
 
 export const STORAGE_KEY = 'shift2_helper_route_planner_v1';
 
-export function createEmptyState(): AppState {
+export function createEmptyState(todayKey: string = getTodayDateKey()): AppState {
   return {
-    version: 1,
+    version: 2,
+    selectedDate: parseDateKey(todayKey) ? todayKey : getTodayDateKey(),
     helpers: [],
-    visits: [],
+    clients: [],
+    days: {},
     settings: {
       speedsKmh: { ...DEFAULT_SETTINGS.speedsKmh },
       detourFactor: DEFAULT_SETTINGS.detourFactor,
       prepBufferMin: DEFAULT_SETTINGS.prepBufferMin,
     },
-    routeResult: null,
   };
 }
 
@@ -46,15 +52,50 @@ function isTravelMode(val: unknown): val is TravelMode {
   return val === 'walk' || val === 'bicycle' || val === 'car';
 }
 
-function sanitizeHelper(raw: unknown, idx: number): Helper | null {
+function isCompatibilityLevel(val: unknown): val is CompatibilityLevel {
+  return val === 'preferred' || val === 'normal' || val === 'avoid' || val === 'ng';
+}
+
+function sanitizeCompatibilityMap(
+  raw: unknown,
+  validHelperIds: Set<string>,
+  requiredHelperId: string | null
+): Record<string, CompatibilityLevel> {
+  const result: Record<string, CompatibilityLevel> = {};
+  if (!raw || typeof raw !== 'object') return result;
+
+  for (const [hId, lvl] of Object.entries(raw as Record<string, unknown>)) {
+    if (!validHelperIds.has(hId)) continue;
+    if (!isCompatibilityLevel(lvl) || lvl === 'normal') continue;
+    if (lvl === 'ng' && hId === requiredHelperId) continue;
+    result[hId] = lvl;
+  }
+  return result;
+}
+
+function sanitizeHelperMaster(raw: unknown, idx: number): HelperMaster | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
+
+  const start =
+    typeof obj.defaultAvailableStart === 'string'
+      ? obj.defaultAvailableStart
+      : typeof obj.availableStart === 'string'
+      ? obj.availableStart
+      : '09:00';
+  const end =
+    typeof obj.defaultAvailableEnd === 'string'
+      ? obj.defaultAvailableEnd
+      : typeof obj.availableEnd === 'string'
+      ? obj.availableEnd
+      : '17:00';
+
   return {
     id: obj.id,
     name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : `ヘルパー${idx + 1}`,
-    availableStart: typeof obj.availableStart === 'string' ? obj.availableStart : '09:00',
-    availableEnd: typeof obj.availableEnd === 'string' ? obj.availableEnd : '17:00',
+    defaultAvailableStart: start,
+    defaultAvailableEnd: end,
     travelMode: isTravelMode(obj.travelMode) ? obj.travelMode : 'bicycle',
     baseLocation: isValidLatLng(obj.baseLocation) ? obj.baseLocation : null,
     baseLabel: typeof obj.baseLabel === 'string' ? obj.baseLabel : '',
@@ -65,25 +106,21 @@ function sanitizeHelper(raw: unknown, idx: number): Helper | null {
   };
 }
 
-function sanitizeVisit(raw: unknown, idx: number, validHelperIds: Set<string>): Visit | null {
+function sanitizeClientMaster(
+  raw: unknown,
+  idx: number,
+  validHelperIds: Set<string>
+): ClientMaster | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
-  const durationNum = Number(obj.durationMin);
+
   const requiredHelperId =
     typeof obj.requiredHelperId === 'string' && validHelperIds.has(obj.requiredHelperId)
       ? obj.requiredHelperId
       : null;
-  const ngHelperIds = Array.isArray(obj.ngHelperIds)
-    ? Array.from(
-        new Set(
-          obj.ngHelperIds.filter(
-            (id): id is string =>
-              typeof id === 'string' && validHelperIds.has(id) && id !== requiredHelperId
-          )
-        )
-      )
-    : [];
+
+  const compatibility = sanitizeCompatibilityMap(obj.compatibility, validHelperIds, requiredHelperId);
 
   return {
     id: obj.id,
@@ -93,11 +130,8 @@ function sanitizeVisit(raw: unknown, idx: number, validHelperIds: Set<string>): 
         : `利用者${idx + 1}`,
     memo: typeof obj.memo === 'string' ? obj.memo : '',
     location: isValidLatLng(obj.location) ? obj.location : null,
-    windowStart: typeof obj.windowStart === 'string' ? obj.windowStart : '09:00',
-    windowEnd: typeof obj.windowEnd === 'string' ? obj.windowEnd : '10:00',
-    durationMin: Number.isFinite(durationNum) && durationNum >= 1 ? Math.round(durationNum) : 60,
     requiredHelperId,
-    ngHelperIds,
+    compatibility,
   };
 }
 
@@ -116,6 +150,64 @@ function sanitizeRouteResult(raw: unknown): RoutePlanResult | null {
     assignedCount: typeof obj.assignedCount === 'number' ? obj.assignedCount : 0,
     totalTravelMin: typeof obj.totalTravelMin === 'number' ? obj.totalTravelMin : 0,
     totalDistanceKm: typeof obj.totalDistanceKm === 'number' ? obj.totalDistanceKm : 0,
+    avoidAssignedCount:
+      typeof obj.avoidAssignedCount === 'number' ? obj.avoidAssignedCount : undefined,
+    preferredAssignedCount:
+      typeof obj.preferredAssignedCount === 'number' ? obj.preferredAssignedCount : undefined,
+  };
+}
+
+function sanitizeDayPlan(
+  dateKey: string,
+  raw: unknown,
+  helperMap: Map<string, HelperMaster>,
+  validClientIds: Set<string>
+): DailyPlan | null {
+  if (!parseDateKey(dateKey)) return null;
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+
+  const helperShifts: Record<string, DailyHelperShift> = {};
+  if (obj.helperShifts && typeof obj.helperShifts === 'object') {
+    for (const [hId, rawShift] of Object.entries(obj.helperShifts as Record<string, unknown>)) {
+      const helper = helperMap.get(hId);
+      if (!helper || !rawShift || typeof rawShift !== 'object') continue;
+      const s = rawShift as Record<string, unknown>;
+      helperShifts[hId] = {
+        helperId: hId,
+        working: typeof s.working === 'boolean' ? s.working : true,
+        availableStart:
+          typeof s.availableStart === 'string' ? s.availableStart : helper.defaultAvailableStart,
+        availableEnd:
+          typeof s.availableEnd === 'string' ? s.availableEnd : helper.defaultAvailableEnd,
+      };
+    }
+  }
+
+  const visits: DailyVisit[] = [];
+  if (Array.isArray(obj.visits)) {
+    for (const rawVisit of obj.visits) {
+      if (!rawVisit || typeof rawVisit !== 'object') continue;
+      const v = rawVisit as Record<string, unknown>;
+      if (typeof v.id !== 'string' || !v.id.trim()) continue;
+      if (typeof v.clientId !== 'string' || !validClientIds.has(v.clientId)) continue;
+      const durationNum = Number(v.durationMin);
+      visits.push({
+        id: v.id,
+        clientId: v.clientId,
+        windowStart: typeof v.windowStart === 'string' ? v.windowStart : '09:00',
+        windowEnd: typeof v.windowEnd === 'string' ? v.windowEnd : '10:00',
+        durationMin: Number.isFinite(durationNum) && durationNum >= 1 ? Math.round(durationNum) : 60,
+        dayMemo: typeof v.dayMemo === 'string' && v.dayMemo.trim() ? v.dayMemo.trim() : undefined,
+      });
+    }
+  }
+
+  return {
+    date: dateKey,
+    helperShifts,
+    visits,
+    routeResult: sanitizeRouteResult(obj.routeResult),
   };
 }
 
@@ -123,53 +215,226 @@ export interface LoadResult {
   state: AppState;
   storageError: string | null;
   recoveredFromCorrupt: boolean;
+  migratedFromV1: boolean;
+}
+
+/**
+ * Pure parser & v1->v2 migrator (safe in both browser and Node unit tests).
+ */
+export function parseAndMigrateRawState(
+  rawText: string | null,
+  todayKey: string = getTodayDateKey()
+): LoadResult {
+  const safeToday = parseDateKey(todayKey) ? todayKey : getTodayDateKey();
+  if (!rawText) {
+    return {
+      state: createEmptyState(safeToday),
+      storageError: null,
+      recoveredFromCorrupt: false,
+      migratedFromV1: false,
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        state: createEmptyState(safeToday),
+        storageError: null,
+        recoveredFromCorrupt: true,
+        migratedFromV1: false,
+      };
+    }
+
+    const settings = sanitizeSettings((parsed.settings as TravelSettings) || DEFAULT_SETTINGS);
+
+    // v2 format
+    if (parsed.version === 2 && parsed.days && typeof parsed.days === 'object' && !Array.isArray(parsed.days)) {
+      const rawHelpers = Array.isArray(parsed.helpers) ? parsed.helpers : [];
+      const helpers = rawHelpers
+        .map((h, i) => sanitizeHelperMaster(h, i))
+        .filter((h): h is HelperMaster => h !== null);
+      const helperMap = new Map<string, HelperMaster>(helpers.map((h) => [h.id, h]));
+      const validHelperIds = new Set(helperMap.keys());
+
+      const rawClients = Array.isArray(parsed.clients) ? parsed.clients : [];
+      const clients = rawClients
+        .map((c, i) => sanitizeClientMaster(c, i, validHelperIds))
+        .filter((c): c is ClientMaster => c !== null);
+      const validClientIds = new Set(clients.map((c) => c.id));
+
+      const days: Record<string, DailyPlan> = {};
+      for (const [dateKey, rawDay] of Object.entries(parsed.days as Record<string, unknown>)) {
+        const sanitized = sanitizeDayPlan(dateKey, rawDay, helperMap, validClientIds);
+        if (sanitized) {
+          days[dateKey] = sanitized;
+        }
+      }
+
+      const selectedDate =
+        typeof parsed.selectedDate === 'string' && parseDateKey(parsed.selectedDate)
+          ? parsed.selectedDate
+          : safeToday;
+
+      return {
+        state: {
+          version: 2,
+          selectedDate,
+          helpers,
+          clients,
+          days,
+          settings,
+        },
+        storageError: null,
+        recoveredFromCorrupt: false,
+        migratedFromV1: false,
+      };
+    }
+
+    // Legacy v1 single-day format migration -> migrate onto safeToday
+    const looksLikeV1 =
+      parsed.version === 1 || (Array.isArray(parsed.visits) && !('days' in parsed));
+
+    if (looksLikeV1) {
+      const rawHelpers = Array.isArray(parsed.helpers) ? parsed.helpers : [];
+      const helpers = rawHelpers
+        .map((h, i) => sanitizeHelperMaster(h, i))
+        .filter((h): h is HelperMaster => h !== null);
+      const validHelperIds = new Set(helpers.map((h) => h.id));
+
+      const helperShifts: Record<string, DailyHelperShift> = {};
+      helpers.forEach((h) => {
+        helperShifts[h.id] = {
+          helperId: h.id,
+          working: true,
+          availableStart: h.defaultAvailableStart,
+          availableEnd: h.defaultAvailableEnd,
+        };
+      });
+
+      const clients: ClientMaster[] = [];
+      const clientByLabel = new Map<string, ClientMaster>();
+      const dailyVisits: DailyVisit[] = [];
+
+      const rawVisits = Array.isArray(parsed.visits) ? parsed.visits : [];
+      rawVisits.forEach((rawV, idx) => {
+        if (!rawV || typeof rawV !== 'object') return;
+        const obj = rawV as Record<string, unknown>;
+        if (typeof obj.id !== 'string' || !obj.id.trim()) return;
+
+        const label =
+          typeof obj.clientLabel === 'string' && obj.clientLabel.trim()
+            ? obj.clientLabel.trim()
+            : `利用者${idx + 1}`;
+        const requiredHelperId =
+          typeof obj.requiredHelperId === 'string' && validHelperIds.has(obj.requiredHelperId)
+            ? obj.requiredHelperId
+            : null;
+
+        const compat: Record<string, CompatibilityLevel> = {};
+        if (Array.isArray(obj.ngHelperIds)) {
+          obj.ngHelperIds.forEach((ngId) => {
+            if (typeof ngId === 'string' && validHelperIds.has(ngId) && ngId !== requiredHelperId) {
+              compat[ngId] = 'ng';
+            }
+          });
+        }
+
+        let client = clientByLabel.get(label);
+        if (!client) {
+          client = {
+            id: `client_mig_${obj.id}`,
+            clientLabel: label,
+            memo: typeof obj.memo === 'string' ? obj.memo : '',
+            location: isValidLatLng(obj.location) ? obj.location : null,
+            requiredHelperId,
+            compatibility: compat,
+          };
+          clients.push(client);
+          clientByLabel.set(label, client);
+        } else {
+          if (!client.location && isValidLatLng(obj.location)) {
+            client.location = obj.location;
+          }
+          if (!client.memo && typeof obj.memo === 'string' && obj.memo) {
+            client.memo = obj.memo;
+          }
+          if (!client.requiredHelperId && requiredHelperId) {
+            client.requiredHelperId = requiredHelperId;
+          }
+          for (const [hId, lvl] of Object.entries(compat)) {
+            if (hId !== client.requiredHelperId) {
+              client.compatibility[hId] = lvl;
+            }
+          }
+        }
+
+        const durationNum = Number(obj.durationMin);
+        dailyVisits.push({
+          id: obj.id,
+          clientId: client.id,
+          windowStart: typeof obj.windowStart === 'string' ? obj.windowStart : '09:00',
+          windowEnd: typeof obj.windowEnd === 'string' ? obj.windowEnd : '10:00',
+          durationMin:
+            Number.isFinite(durationNum) && durationNum >= 1 ? Math.round(durationNum) : 60,
+        });
+      });
+
+      const days: Record<string, DailyPlan> = {};
+      if (helpers.length > 0 || dailyVisits.length > 0 || parsed.routeResult) {
+        days[safeToday] = {
+          date: safeToday,
+          helperShifts,
+          visits: dailyVisits,
+          routeResult: sanitizeRouteResult(parsed.routeResult),
+        };
+      }
+
+      return {
+        state: {
+          version: 2,
+          selectedDate: safeToday,
+          helpers,
+          clients,
+          days,
+          settings,
+        },
+        storageError: null,
+        recoveredFromCorrupt: false,
+        migratedFromV1: true,
+      };
+    }
+
+    // Unknown schema
+    return {
+      state: createEmptyState(safeToday),
+      storageError:
+        '保存データの形式が想定と異なっていたため、安全な初期状態で起動しました。',
+      recoveredFromCorrupt: true,
+      migratedFromV1: false,
+    };
+  } catch {
+    return {
+      state: createEmptyState(safeToday),
+      storageError:
+        '端末内データの読み込みに失敗したため、初期状態で起動しました（ブラウザの保存設定をご確認ください）。',
+      recoveredFromCorrupt: true,
+      migratedFromV1: false,
+    };
+  }
 }
 
 export function loadAppState(): LoadResult {
   try {
     const rawText = window.localStorage.getItem(STORAGE_KEY);
-    if (!rawText) {
-      return { state: createEmptyState(), storageError: null, recoveredFromCorrupt: false };
-    }
-    const parsed = JSON.parse(rawText) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object') {
-      return { state: createEmptyState(), storageError: null, recoveredFromCorrupt: true };
-    }
-
-    const rawHelpers = Array.isArray(parsed.helpers) ? parsed.helpers : [];
-    const helpers = rawHelpers
-      .map((h, i) => sanitizeHelper(h, i))
-      .filter((h): h is Helper => h !== null);
-    const helperIds = new Set(helpers.map((h) => h.id));
-
-    const rawVisits = Array.isArray(parsed.visits) ? parsed.visits : [];
-    const visits = rawVisits
-      .map((v, i) => sanitizeVisit(v, i, helperIds))
-      .filter((v): v is Visit => v !== null);
-
-    const settings = sanitizeSettings(
-      (parsed.settings as TravelSettings) || DEFAULT_SETTINGS
-    );
-
-    const routeResult = sanitizeRouteResult(parsed.routeResult);
-
-    return {
-      state: {
-        version: 1,
-        helpers,
-        visits,
-        settings,
-        routeResult,
-      },
-      storageError: null,
-      recoveredFromCorrupt: false,
-    };
+    return parseAndMigrateRawState(rawText, getTodayDateKey());
   } catch {
     return {
       state: createEmptyState(),
       storageError:
         '端末内データの読み込みに失敗したため、初期状態で起動しました（ブラウザの保存設定をご確認ください）。',
       recoveredFromCorrupt: true,
+      migratedFromV1: false,
     };
   }
 }

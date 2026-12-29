@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import type { ParsedVisitDraft, Visit } from '../types/domain';
+import { useEffect, useMemo, useState } from 'react';
+import type { ClientMaster, ParsedVisitDraft } from '../types/domain';
 import {
   SAMPLE_BULK_TEXT,
   parseBulkVisitsText,
@@ -7,17 +7,38 @@ import {
 } from '../lib/parser';
 import { IconAlert, IconCheck, IconClose, IconLock, IconPaste } from './Icons';
 
+export interface ApprovedBulkVisitItem {
+  clientLabel: string;
+  windowStart: string;
+  windowEnd: string;
+  durationMin: number;
+  memo: string;
+}
+
 interface BulkImportModalProps {
   open: boolean;
-  onApproveImport: (newVisits: Visit[]) => void;
+  targetDateLabel: string;
+  existingClients: ClientMaster[];
+  onApproveImport: (items: ApprovedBulkVisitItem[]) => void;
   onClose: () => void;
 }
 
-export function BulkImportModal({ open, onApproveImport, onClose }: BulkImportModalProps) {
+export function BulkImportModal({
+  open,
+  targetDateLabel,
+  existingClients,
+  onApproveImport,
+  onClose,
+}: BulkImportModalProps) {
   const [phase, setPhase] = useState<'input' | 'preview'>('input');
   const [rawText, setRawText] = useState('');
   const [inputError, setInputError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<ParsedVisitDraft[]>([]);
+
+  const existingLabelSet = useMemo(
+    () => new Set(existingClients.map((c) => c.clientLabel.trim())),
+    [existingClients]
+  );
 
   useEffect(() => {
     if (open) {
@@ -76,18 +97,14 @@ export function BulkImportModal({ open, onApproveImport, onClose }: BulkImportMo
 
   const handleApprove = () => {
     if (validIncludedRows.length === 0) return;
-    const visits: Visit[] = validIncludedRows.map((d, idx) => ({
-      id: `visit_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+    const items: ApprovedBulkVisitItem[] = validIncludedRows.map((d) => ({
       clientLabel: d.clientLabel.trim(),
-      memo: d.memo.trim(),
-      location: null, // Must be placed on map for privacy (no external geocoding)
       windowStart: d.windowStart,
       windowEnd: d.windowEnd,
       durationMin: Math.round(Number(d.durationMin)),
-      requiredHelperId: null,
-      ngHelperIds: [],
+      memo: d.memo.trim(),
     }));
-    onApproveImport(visits);
+    onApproveImport(items);
     onClose();
   };
 
@@ -107,8 +124,8 @@ export function BulkImportModal({ open, onApproveImport, onClose }: BulkImportMo
             <IconPaste size={18} />
             <span>
               {phase === 'input'
-                ? '定型テキストの一括取り込み'
-                : '確認プレビュー（取り込み前チェック）'}
+                ? `定型テキストの一括取り込み（${targetDateLabel}）`
+                : `確認プレビュー（${targetDateLabel}）`}
             </span>
           </h2>
           <button
@@ -134,7 +151,15 @@ export function BulkImportModal({ open, onApproveImport, onClose }: BulkImportMo
               </div>
 
               <div className="sample-box">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '6px',
+                  }}
+                >
                   <strong>入力形式サンプル（1行1件）</strong>
                   <button
                     id="btn-fill-sample-text"
@@ -152,7 +177,7 @@ export function BulkImportModal({ open, onApproveImport, onClose }: BulkImportMo
                 <p className="form-hint" style={{ margin: '6px 0 0' }}>
                   形式：<code>記号 / 開始-終了 / 所要時間(分) / 手元メモ（省略可）</code>
                   <br />
-                  全角数字・波線（〜）・縦棒（|）・タブ区切りにも対応しています。
+                  全角数字・波線（〜）・縦棒（|）・タブ区切りにも対応しています。登録済みの記号と同じ場合は、地図ピンと相性設定を自動で引き継ぎます。
                 </p>
               </div>
 
@@ -178,7 +203,15 @@ export function BulkImportModal({ open, onApproveImport, onClose }: BulkImportMo
             </>
           ) : (
             <>
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                }}
+              >
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <span className="badge badge-safe">
                     取り込み予定：{validIncludedRows.length}件
@@ -196,13 +229,17 @@ export function BulkImportModal({ open, onApproveImport, onClose }: BulkImportMo
 
               <div className="notice-banner notice-banner-warn" style={{ margin: 0 }}>
                 <span style={{ fontSize: '0.83rem' }}>
-                  個人情報保護のため住所の自動変換は行いません。取り込み後、「訪問先」一覧の「未設定」ボタンから地図ピンを設定してください。
+                  個人情報保護のため住所の自動変換は行いません。新規の利用者記号は取り込み後に地図ピンを設定してください（登録済み記号はピン・相性を自動引継ぎします）。
                 </span>
               </div>
 
               <div className="preview-list">
                 {drafts.map((row) => {
                   const hasError = row.errors.length > 0;
+                  const matchesExisting =
+                    row.clientLabel.trim() !== '' &&
+                    existingLabelSet.has(row.clientLabel.trim());
+
                   return (
                     <div
                       key={row.id}
@@ -218,17 +255,22 @@ export function BulkImportModal({ open, onApproveImport, onClose }: BulkImportMo
                           />
                           <span>{row.lineNumber}行目を取り込む</span>
                         </label>
-                        {hasError ? (
-                          <span className="badge badge-danger">
-                            <IconAlert size={12} />
-                            <span>修正が必要</span>
-                          </span>
-                        ) : (
-                          <span className="badge badge-safe">
-                            <IconCheck size={12} />
-                            <span>OK</span>
-                          </span>
-                        )}
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                          {matchesExisting && !hasError && (
+                            <span className="badge badge-info">登録済ピン・相性を引継</span>
+                          )}
+                          {hasError ? (
+                            <span className="badge badge-danger">
+                              <IconAlert size={12} />
+                              <span>修正が必要</span>
+                            </span>
+                          ) : (
+                            <span className="badge badge-safe">
+                              <IconCheck size={12} />
+                              <span>OK</span>
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       <div className="preview-fields">
@@ -311,7 +353,10 @@ export function BulkImportModal({ open, onApproveImport, onClose }: BulkImportMo
                       </div>
 
                       {row.errors.length > 0 && (
-                        <ul className="unassigned-reasons" style={{ color: 'var(--danger-fg)', fontWeight: 600 }}>
+                        <ul
+                          className="unassigned-reasons"
+                          style={{ color: 'var(--danger-fg)', fontWeight: 600 }}
+                        >
                           {row.errors.map((err, i) => (
                             <li key={i}>{err}</li>
                           ))}

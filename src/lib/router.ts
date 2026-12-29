@@ -1,17 +1,23 @@
-import type {
-  Helper,
-  HelperRoute,
-  RoutePlanResult,
-  RouteStop,
-  TravelSettings,
-  UnassignedVisit,
-  Visit,
+import {
+  getVisitCompatibility,
+  type Helper,
+  type HelperRoute,
+  type RoutePlanResult,
+  type RouteStop,
+  type TravelSettings,
+  type UnassignedVisit,
+  type Visit,
 } from '../types/domain';
 import { estimateTravel, sanitizeSettings } from './distance';
 import { formatMinToTime, parseTimeToMin } from './time';
 
 const MAX_LOCAL_SEARCH_PASSES = 200;
 const TIME_LIMIT_MS = 150;
+/**
+ * ◎ 優先 (preferred) grants a 15-minute travel-time advantage over ○ 普通.
+ * △ できれば避ける (avoid) is always minimized first before considering travel time.
+ */
+export const PREFERRED_BONUS_MIN = 15;
 
 export interface SequenceEvaluation {
   feasible: boolean;
@@ -20,13 +26,31 @@ export interface SequenceEvaluation {
   totalDistanceKm: number;
   totalCareMin: number;
   totalWaitMin: number;
+  preferredCount: number;
+  avoidCount: number;
   failVisitId?: string;
   failReason?: string;
 }
 
+function emptyFail(failReason: string, failVisitId?: string): SequenceEvaluation {
+  return {
+    feasible: false,
+    stops: [],
+    totalTravelMin: 0,
+    totalDistanceKm: 0,
+    totalCareMin: 0,
+    totalWaitMin: 0,
+    preferredCount: 0,
+    avoidCount: 0,
+    failVisitId,
+    failReason,
+  };
+}
+
 /**
  * Evaluates whether a helper can execute an ordered list of visits while respecting
- * available hours, travel time from base/previous visit, time windows, required/NG rules.
+ * working flag, available hours, travel time from base/previous visit, time windows,
+ * required helper, and 4-level compatibility (× NG strictly blocked).
  */
 export function evaluateHelperSequence(
   helper: Helper,
@@ -34,20 +58,16 @@ export function evaluateHelperSequence(
   visitMap: Map<string, Visit>,
   settings: TravelSettings
 ): SequenceEvaluation {
+  if (helper.working === false) {
+    return emptyFail(`「${helper.name}」はこの日お休み（非稼働）です。`);
+  }
+
   const safeSettings = sanitizeSettings(settings);
   const availStart = parseTimeToMin(helper.availableStart);
   const availEnd = parseTimeToMin(helper.availableEnd);
 
   if (availStart === null || availEnd === null || availStart >= availEnd) {
-    return {
-      feasible: false,
-      stops: [],
-      totalTravelMin: 0,
-      totalDistanceKm: 0,
-      totalCareMin: 0,
-      totalWaitMin: 0,
-      failReason: `「${helper.name}」の稼働時間帯設定が無効です。`,
-    };
+    return emptyFail(`「${helper.name}」の稼働時間帯設定が無効です。`);
   }
 
   const stops: RouteStop[] = [];
@@ -55,61 +75,34 @@ export function evaluateHelperSequence(
   let totalDistanceKm = 0;
   let totalCareMin = 0;
   let totalWaitMin = 0;
+  let preferredCount = 0;
+  let avoidCount = 0;
   let prevVisit: Visit | null = null;
   let prevStop: RouteStop | null = null;
 
   for (let i = 0; i < visitIds.length; i++) {
     const visit = visitMap.get(visitIds[i]);
     if (!visit) {
-      return {
-        feasible: false,
-        stops: [],
-        totalTravelMin: 0,
-        totalDistanceKm: 0,
-        totalCareMin: 0,
-        totalWaitMin: 0,
-        failVisitId: visitIds[i],
-        failReason: '訪問先データが見つかりません。',
-      };
+      return emptyFail('訪問先データが見つかりません。', visitIds[i]);
     }
 
     if (!visit.location) {
-      return {
-        feasible: false,
-        stops: [],
-        totalTravelMin: 0,
-        totalDistanceKm: 0,
-        totalCareMin: 0,
-        totalWaitMin: 0,
-        failVisitId: visit.id,
-        failReason: `「${visit.clientLabel}」の地図ピンが未設定です。`,
-      };
+      return emptyFail(`「${visit.clientLabel}」の地図ピンが未設定です。`, visit.id);
     }
 
     if (visit.requiredHelperId && visit.requiredHelperId !== helper.id) {
-      return {
-        feasible: false,
-        stops: [],
-        totalTravelMin: 0,
-        totalDistanceKm: 0,
-        totalCareMin: 0,
-        totalWaitMin: 0,
-        failVisitId: visit.id,
-        failReason: `「${visit.clientLabel}」は別の必須ヘルパーが指定されています。`,
-      };
+      return emptyFail(
+        `「${visit.clientLabel}」は別の必須ヘルパーが指定されています。`,
+        visit.id
+      );
     }
 
-    if (visit.ngHelperIds.includes(helper.id)) {
-      return {
-        feasible: false,
-        stops: [],
-        totalTravelMin: 0,
-        totalDistanceKm: 0,
-        totalCareMin: 0,
-        totalWaitMin: 0,
-        failVisitId: visit.id,
-        failReason: `「${helper.name}」はNG担当に指定されています。`,
-      };
+    const compat = getVisitCompatibility(visit, helper.id);
+    if (compat === 'ng') {
+      return emptyFail(
+        `「${helper.name}」はNG担当（相性 × NG）に指定されています。`,
+        visit.id
+      );
     }
 
     const windowStart = parseTimeToMin(visit.windowStart);
@@ -123,16 +116,10 @@ export function evaluateHelperSequence(
       durationMin < 1 ||
       windowEnd - windowStart < durationMin
     ) {
-      return {
-        feasible: false,
-        stops: [],
-        totalTravelMin: 0,
-        totalDistanceKm: 0,
-        totalCareMin: 0,
-        totalWaitMin: 0,
-        failVisitId: visit.id,
-        failReason: `「${visit.clientLabel}」の希望時間または所要時間の設定が無効です。`,
-      };
+      return emptyFail(
+        `「${visit.clientLabel}」の希望時間または所要時間の設定が無効です。`,
+        visit.id
+      );
     }
 
     let departPrevMin: number;
@@ -144,7 +131,12 @@ export function evaluateHelperSequence(
     if (i === 0 || !prevStop || !prevVisit || !prevVisit.location) {
       fromBase = Boolean(helper.baseLocation);
       if (helper.baseLocation) {
-        const est = estimateTravel(helper.baseLocation, visit.location, helper.travelMode, safeSettings);
+        const est = estimateTravel(
+          helper.baseLocation,
+          visit.location,
+          helper.travelMode,
+          safeSettings
+        );
         travelMin = est.minutes;
         distanceKm = est.distanceKm;
       }
@@ -156,18 +148,12 @@ export function evaluateHelperSequence(
       const serviceEndMin = serviceStartMin + durationMin;
 
       if (departPrevMin < availStart || serviceEndMin > windowEnd || serviceEndMin > availEnd) {
-        return {
-          feasible: false,
-          stops: [],
-          totalTravelMin: 0,
-          totalDistanceKm: 0,
-          totalCareMin: 0,
-          totalWaitMin: 0,
-          failVisitId: visit.id,
-          failReason: fromBase
+        return emptyFail(
+          fromBase
             ? `出発拠点からの移動（約${travelMin}分）を含めると希望時間または稼働時間に収まりません。`
             : '希望時間または稼働時間に収まりません。',
-        };
+          visit.id
+        );
       }
 
       const stop: RouteStop = {
@@ -181,16 +167,24 @@ export function evaluateHelperSequence(
         distanceFromPrevKm: distanceKm,
         waitMin,
         fromBase,
+        compatibility: compat,
       };
       stops.push(stop);
       totalTravelMin += travelMin;
       totalDistanceKm += distanceKm;
       totalCareMin += durationMin;
       totalWaitMin += waitMin;
+      if (compat === 'preferred') preferredCount += 1;
+      if (compat === 'avoid') avoidCount += 1;
       prevStop = stop;
       prevVisit = visit;
     } else {
-      const est = estimateTravel(prevVisit.location, visit.location, helper.travelMode, safeSettings);
+      const est = estimateTravel(
+        prevVisit.location,
+        visit.location,
+        helper.travelMode,
+        safeSettings
+      );
       travelMin = est.minutes;
       distanceKm = est.distanceKm;
       departPrevMin = prevStop.serviceEndMin;
@@ -200,18 +194,12 @@ export function evaluateHelperSequence(
       const serviceEndMin = serviceStartMin + durationMin;
 
       if (serviceEndMin > windowEnd || serviceEndMin > availEnd) {
-        return {
-          feasible: false,
-          stops: [],
-          totalTravelMin: 0,
-          totalDistanceKm: 0,
-          totalCareMin: 0,
-          totalWaitMin: 0,
-          failVisitId: visit.id,
-          failReason: `「${prevVisit.clientLabel}」（〜${formatMinToTime(
+        return emptyFail(
+          `「${prevVisit.clientLabel}」（〜${formatMinToTime(
             prevStop.serviceEndMin
           )}）および移動（約${travelMin}分）と時間が重複します。`,
-        };
+          visit.id
+        );
       }
 
       const stop: RouteStop = {
@@ -225,12 +213,15 @@ export function evaluateHelperSequence(
         distanceFromPrevKm: distanceKm,
         waitMin,
         fromBase: false,
+        compatibility: compat,
       };
       stops.push(stop);
       totalTravelMin += travelMin;
       totalDistanceKm += distanceKm;
       totalCareMin += durationMin;
       totalWaitMin += waitMin;
+      if (compat === 'preferred') preferredCount += 1;
+      if (compat === 'avoid') avoidCount += 1;
       prevStop = stop;
       prevVisit = visit;
     }
@@ -243,23 +234,54 @@ export function evaluateHelperSequence(
     totalDistanceKm: Math.round(totalDistanceKm * 100) / 100,
     totalCareMin,
     totalWaitMin,
+    preferredCount,
+    avoidCount,
   };
 }
 
 function isBetterMetric(
+  aAvoid: number,
+  aPref: number,
   aTravel: number,
   aDist: number,
   aWait: number,
   aCount: number,
+  bAvoid: number,
+  bPref: number,
   bTravel: number,
   bDist: number,
   bWait: number,
-  bCount: number
+  bCount: number,
+  distEpsilon = 0.001
 ): boolean {
+  // 1. Minimize △ (avoid) assignments first
+  if (aAvoid !== bAvoid) return aAvoid < bAvoid;
+
+  // 2. Balance ◎ (preferred) vs travel time
+  const aWeighted = aTravel - PREFERRED_BONUS_MIN * aPref;
+  const bWeighted = bTravel - PREFERRED_BONUS_MIN * bPref;
+  if (aWeighted !== bWeighted) return aWeighted < bWeighted;
+
+  // 3. Actual travel time
   if (aTravel !== bTravel) return aTravel < bTravel;
-  if (Math.abs(aDist - bDist) > 0.001) return aDist < bDist;
+
+  // 4. Road distance
+  if (Math.abs(aDist - bDist) > distEpsilon) return aDist < bDist;
+
+  // 5. Wait time
   if (aWait !== bWait) return aWait < bWait;
+
+  // 6. Tie breaker (position or load balance)
   return aCount < bCount;
+}
+
+interface InsertionResult {
+  pos: number;
+  eval: SequenceEvaluation;
+  deltaAvoid: number;
+  deltaPref: number;
+  deltaTravel: number;
+  deltaDist: number;
 }
 
 function findBestInsertion(
@@ -269,9 +291,11 @@ function findBestInsertion(
   visitMap: Map<string, Visit>,
   settings: TravelSettings,
   baseEval: SequenceEvaluation
-): { pos: number; eval: SequenceEvaluation; deltaTravel: number; deltaDist: number } | null {
+): InsertionResult | null {
   let bestPos = -1;
   let bestEval: SequenceEvaluation | null = null;
+  let bestDeltaAvoid = Infinity;
+  let bestDeltaPref = -Infinity;
   let bestDeltaTravel = Infinity;
   let bestDeltaDist = Infinity;
 
@@ -280,15 +304,22 @@ function findBestInsertion(
     const evalRes = evaluateHelperSequence(helper, candidate, visitMap, settings);
     if (!evalRes.feasible) continue;
 
+    const deltaAvoid = evalRes.avoidCount - baseEval.avoidCount;
+    const deltaPref = evalRes.preferredCount - baseEval.preferredCount;
     const deltaTravel = evalRes.totalTravelMin - baseEval.totalTravelMin;
     const deltaDist = evalRes.totalDistanceKm - baseEval.totalDistanceKm;
+
     if (
       bestEval === null ||
       isBetterMetric(
+        deltaAvoid,
+        deltaPref,
         deltaTravel,
         deltaDist,
         evalRes.totalWaitMin,
         pos,
+        bestDeltaAvoid,
+        bestDeltaPref,
         bestDeltaTravel,
         bestDeltaDist,
         bestEval.totalWaitMin,
@@ -297,13 +328,22 @@ function findBestInsertion(
     ) {
       bestPos = pos;
       bestEval = evalRes;
+      bestDeltaAvoid = deltaAvoid;
+      bestDeltaPref = deltaPref;
       bestDeltaTravel = deltaTravel;
       bestDeltaDist = deltaDist;
     }
   }
 
   if (!bestEval) return null;
-  return { pos: bestPos, eval: bestEval, deltaTravel: bestDeltaTravel, deltaDist: bestDeltaDist };
+  return {
+    pos: bestPos,
+    eval: bestEval,
+    deltaAvoid: bestDeltaAvoid,
+    deltaPref: bestDeltaPref,
+    deltaTravel: bestDeltaTravel,
+    deltaDist: bestDeltaDist,
+  };
 }
 
 function validateVisitBasic(visit: Visit, helperMap: Map<string, Helper>): string[] {
@@ -330,8 +370,8 @@ function validateVisitBasic(visit: Visit, helperMap: Map<string, Helper>): strin
     const req = helperMap.get(visit.requiredHelperId);
     if (!req) {
       errors.push('必須ヘルパーとして指定された担当者が登録一覧に存在しません。');
-    } else if (visit.ngHelperIds.includes(visit.requiredHelperId)) {
-      errors.push(`必須ヘルパー「${req.name}」が同時にNG担当にも指定されています。`);
+    } else if (getVisitCompatibility(visit, visit.requiredHelperId) === 'ng') {
+      errors.push(`必須ヘルパー「${req.name}」が同時にNG担当（相性 × NG）にも指定されています。`);
     }
   }
 
@@ -344,8 +384,9 @@ function getEligibleHelpers(visit: Visit, helpers: Helper[]): Helper[] {
   if (vStart === null || vEnd === null) return [];
 
   return helpers.filter((helper) => {
+    if (helper.working === false) return false;
     if (visit.requiredHelperId && helper.id !== visit.requiredHelperId) return false;
-    if (visit.ngHelperIds.includes(helper.id)) return false;
+    if (getVisitCompatibility(visit, helper.id) === 'ng') return false;
 
     const hStart = parseTimeToMin(helper.availableStart);
     const hEnd = parseTimeToMin(helper.availableEnd);
@@ -362,63 +403,93 @@ function explainHelperConflict(
   visit: Visit,
   stops: RouteStop[],
   visitMap: Map<string, Visit>,
-  settings: TravelSettings
+  settings: TravelSettings,
+  compact = false
 ): string {
   const vStart = parseTimeToMin(visit.windowStart)!;
   const vEnd = parseTimeToMin(visit.windowEnd)!;
-  const hStart = parseTimeToMin(helper.availableStart)!;
-  const hEnd = parseTimeToMin(helper.availableEnd)!;
+  const hStart = parseTimeToMin(helper.availableStart);
+  const hEnd = parseTimeToMin(helper.availableEnd);
 
+  if (helper.working === false) {
+    return compact
+      ? `${helper.name}：お休み`
+      : `「${helper.name}」：この日はお休み（非稼働）に設定されています。`;
+  }
   if (visit.requiredHelperId && helper.id !== visit.requiredHelperId) {
-    return `「${helper.name}」：別の必須ヘルパーが指定されています。`;
+    return compact
+      ? `${helper.name}：別の必須担当指定`
+      : `「${helper.name}」：別の必須ヘルパーが指定されています。`;
   }
-  if (visit.ngHelperIds.includes(helper.id)) {
-    return `「${helper.name}」：NG担当に指定されています。`;
+  if (getVisitCompatibility(visit, helper.id) === 'ng') {
+    return compact
+      ? `${helper.name}：×NG指定`
+      : `「${helper.name}」：NG担当（相性 × NG）に指定されています。`;
   }
-  if (hStart >= hEnd) {
-    return `「${helper.name}」：稼働時間帯の設定が無効です。`;
+  if (hStart === null || hEnd === null || hStart >= hEnd) {
+    return compact
+      ? `${helper.name}：稼働時間無効`
+      : `「${helper.name}」：稼働時間帯の設定が無効です。`;
   }
 
   const overlapStart = Math.max(hStart, vStart);
   const overlapEnd = Math.min(hEnd, vEnd);
   if (overlapEnd - overlapStart < visit.durationMin) {
-    return `「${helper.name}」：稼働時間外です（希望 ${visit.windowStart}〜${visit.windowEnd}・${visit.durationMin}分 に対し、稼働 ${helper.availableStart}〜${helper.availableEnd}）。`;
+    return compact
+      ? `${helper.name}：稼働時間外`
+      : `「${helper.name}」：稼働時間外です（希望 ${visit.windowStart}〜${visit.windowEnd}・${visit.durationMin}分 に対し、稼働 ${helper.availableStart}〜${helper.availableEnd}）。`;
   }
 
-  // Check if alone (without any other stops) it fits from base
   if (visit.location && helper.baseLocation) {
     const solo = estimateTravel(helper.baseLocation, visit.location, helper.travelMode, settings);
     const soloStart = Math.max(hStart + solo.minutes, vStart);
     if (soloStart + visit.durationMin > vEnd) {
-      return `「${helper.name}」：出発拠点からの移動時間（約${solo.minutes}分）を含めると希望時間（${visit.windowStart}〜${visit.windowEnd}）内に完了できません。`;
+      return compact
+        ? `${helper.name}：拠点からの移動が間に合わず`
+        : `「${helper.name}」：出発拠点からの移動時間（約${solo.minutes}分）を含めると希望時間（${visit.windowStart}〜${visit.windowEnd}）内に完了できません。`;
     }
     if (soloStart + visit.durationMin > hEnd) {
-      return `「${helper.name}」：出発拠点からの移動時間（約${solo.minutes}分）を含めると稼働終了（${helper.availableEnd}）に間に合いません。`;
+      return compact
+        ? `${helper.name}：稼働終了に間に合わず`
+        : `「${helper.name}」：出発拠点からの移動時間（約${solo.minutes}分）を含めると稼働終了（${helper.availableEnd}）に間に合いません。`;
     }
   }
 
-  // Find closest conflicting assigned visit on this helper
   if (visit.location) {
     for (const stop of stops) {
       const assigned = visitMap.get(stop.visitId);
       if (!assigned || !assigned.location) continue;
-      const moveAfter = estimateTravel(assigned.location, visit.location, helper.travelMode, settings);
-      const moveBefore = estimateTravel(visit.location, assigned.location, helper.travelMode, settings);
+      const moveAfter = estimateTravel(
+        assigned.location,
+        visit.location,
+        helper.travelMode,
+        settings
+      );
+      const moveBefore = estimateTravel(
+        visit.location,
+        assigned.location,
+        helper.travelMode,
+        settings
+      );
 
       const canGoBefore = vStart + visit.durationMin + moveBefore.minutes <= stop.serviceStartMin;
       const canGoAfter = stop.serviceEndMin + moveAfter.minutes + visit.durationMin <= vEnd;
       if (!canGoBefore && !canGoAfter) {
-        return `「${helper.name}」：「${assigned.clientLabel}」（${formatMinToTime(
-          stop.serviceStartMin
-        )}〜${formatMinToTime(stop.serviceEndMin)}）および移動時間（約${Math.max(
-          moveBefore.minutes,
-          moveAfter.minutes
-        )}分）と重複します。`;
+        return compact
+          ? `${helper.name}：「${assigned.clientLabel}」と時間重複`
+          : `「${helper.name}」：「${assigned.clientLabel}」（${formatMinToTime(
+              stop.serviceStartMin
+            )}〜${formatMinToTime(stop.serviceEndMin)}）および移動時間（約${Math.max(
+              moveBefore.minutes,
+              moveAfter.minutes
+            )}分）と重複します。`;
       }
     }
   }
 
-  return `「${helper.name}」：他の訪問予定と移動時間を合わせると、希望時間内に組み込めませんでした。`;
+  return compact
+    ? `${helper.name}：時間制約で割当不可`
+    : `「${helper.name}」：他の訪問予定と移動時間を合わせると、希望時間内に組み込めませんでした。`;
 }
 
 function buildSuggestion(visit: Visit, helpers: Helper[], reasons: string[]): string {
@@ -433,7 +504,10 @@ function buildSuggestion(visit: Visit, helpers: Helper[], reasons: string[]): st
     return '希望時間帯と所要時間を見直してください。';
   }
   if (joined.includes('NG担当') && joined.includes('必須')) {
-    return '必須ヘルパーまたはNG担当の指定を修正してください。';
+    return '必須ヘルパーまたは相性「× NG」の指定を修正してください。';
+  }
+  if (joined.includes('お休み')) {
+    return 'この日のヘルパー稼働を「出勤」に切り替えるか、別の稼働ヘルパーをご確認ください。';
   }
   if (joined.includes('稼働時間外')) {
     return 'ヘルパーの稼働時間を広げるか、希望時間帯を調整してください。';
@@ -445,7 +519,8 @@ function buildSuggestion(visit: Visit, helpers: Helper[], reasons: string[]): st
 }
 
 /**
- * Generates an optimized daily route plan completely in the browser.
+ * Generates an optimized daily route plan completely in the browser,
+ * respecting working shifts, time windows, required helper, and 4-level compatibility.
  */
 export function computeRoutePlan(
   helpers: Helper[],
@@ -460,6 +535,7 @@ export function computeRoutePlan(
   const visitMap = new Map<string, Visit>(visits.map((v) => [v.id, v]));
 
   helpers.forEach((h) => {
+    if (h.working === false) return;
     const hStart = parseTimeToMin(h.availableStart);
     const hEnd = parseTimeToMin(h.availableEnd);
     if (hStart === null || hEnd === null || hStart >= hEnd) {
@@ -504,15 +580,20 @@ export function computeRoutePlan(
     routableVisits.push(visit);
   }
 
-  // Phase 2: Sort by strictness so constrained visits get placed first
+  // Phase 2: Sort by strictness so constrained & avoid-sensitive visits get placed first
   routableVisits.sort((a, b) => {
     const aReq = a.requiredHelperId ? 0 : 1;
     const bReq = b.requiredHelperId ? 0 : 1;
     if (aReq !== bReq) return aReq - bReq;
 
-    const aElig = eligibleMap.get(a.id)?.length ?? 0;
-    const bElig = eligibleMap.get(b.id)?.length ?? 0;
-    if (aElig !== bElig) return aElig - bElig;
+    const aEligList = eligibleMap.get(a.id) ?? [];
+    const bEligList = eligibleMap.get(b.id) ?? [];
+
+    const aNonAvoid = aEligList.filter((h) => getVisitCompatibility(a, h.id) !== 'avoid').length;
+    const bNonAvoid = bEligList.filter((h) => getVisitCompatibility(b, h.id) !== 'avoid').length;
+    if (aNonAvoid !== bNonAvoid) return aNonAvoid - bNonAvoid;
+
+    if (aEligList.length !== bEligList.length) return aEligList.length - bEligList.length;
 
     const aStart = parseTimeToMin(a.windowStart) ?? 0;
     const aEnd = parseTimeToMin(a.windowEnd) ?? 0;
@@ -532,27 +613,24 @@ export function computeRoutePlan(
   helpers.forEach((h) => {
     seqMap.set(h.id, []);
     evalMap.set(h.id, {
-      feasible: true,
+      feasible: h.working !== false,
       stops: [],
       totalTravelMin: 0,
       totalDistanceKm: 0,
       totalCareMin: 0,
       totalWaitMin: 0,
+      preferredCount: 0,
+      avoidCount: 0,
     });
   });
 
   let pendingUnassignedIds: string[] = [];
 
-  // Best insertion
+  // Best insertion across eligible helpers
   for (const visit of routableVisits) {
     const eligible = eligibleMap.get(visit.id) || [];
     let bestHelper: Helper | null = null;
-    let bestInsert: {
-      pos: number;
-      eval: SequenceEvaluation;
-      deltaTravel: number;
-      deltaDist: number;
-    } | null = null;
+    let bestInsert: InsertionResult | null = null;
 
     for (const helper of eligible) {
       const seq = seqMap.get(helper.id)!;
@@ -564,10 +642,14 @@ export function computeRoutePlan(
       if (
         bestInsert === null ||
         isBetterMetric(
+          ins.deltaAvoid,
+          ins.deltaPref,
           ins.deltaTravel,
           ins.deltaDist,
           ins.eval.totalWaitMin,
           seq.length,
+          bestInsert.deltaAvoid,
+          bestInsert.deltaPref,
           bestInsert.deltaTravel,
           bestInsert.deltaDist,
           bestInsert.eval.totalWaitMin,
@@ -604,17 +686,45 @@ export function computeRoutePlan(
       const uEligible = eligibleMap.get(uId) || [];
       let rescued = false;
 
-      // Direct retry first (in case local search freed a slot)
+      // Direct retry first (pick best helper respecting compatibility)
+      let bestDirectHelper: Helper | null = null;
+      let bestDirectIns: InsertionResult | null = null;
       for (const h of uEligible) {
         const seq = seqMap.get(h.id)!;
         const baseEval = evalMap.get(h.id)!;
         const direct = findBestInsertion(h, seq, uId, visitMap, safeSettings, baseEval);
-        if (direct) {
-          seqMap.set(h.id, [...seq.slice(0, direct.pos), uId, ...seq.slice(direct.pos)]);
-          evalMap.set(h.id, direct.eval);
-          rescued = true;
-          break;
+        if (!direct) continue;
+        const bestLen = bestDirectHelper ? seqMap.get(bestDirectHelper.id)!.length : Infinity;
+        if (
+          !bestDirectIns ||
+          isBetterMetric(
+            direct.deltaAvoid,
+            direct.deltaPref,
+            direct.deltaTravel,
+            direct.deltaDist,
+            direct.eval.totalWaitMin,
+            seq.length,
+            bestDirectIns.deltaAvoid,
+            bestDirectIns.deltaPref,
+            bestDirectIns.deltaTravel,
+            bestDirectIns.deltaDist,
+            bestDirectIns.eval.totalWaitMin,
+            bestLen
+          )
+        ) {
+          bestDirectHelper = h;
+          bestDirectIns = direct;
         }
+      }
+      if (bestDirectHelper && bestDirectIns) {
+        const seq = seqMap.get(bestDirectHelper.id)!;
+        seqMap.set(bestDirectHelper.id, [
+          ...seq.slice(0, bestDirectIns.pos),
+          uId,
+          ...seq.slice(bestDirectIns.pos),
+        ]);
+        evalMap.set(bestDirectHelper.id, bestDirectIns.eval);
+        rescued = true;
       }
       if (rescued) continue;
 
@@ -625,6 +735,8 @@ export function computeRoutePlan(
         hB: Helper;
         newSeqB: string[];
         evalB: SequenceEvaluation;
+        deltaAvoid: number;
+        deltaPref: number;
         deltaTravel: number;
         deltaDist: number;
       } | null = null;
@@ -643,7 +755,14 @@ export function computeRoutePlan(
           const evalAWithoutB = evaluateHelperSequence(hA, seqAWithoutB, visitMap, safeSettings);
           if (!evalAWithoutB.feasible) continue;
 
-          const insU = findBestInsertion(hA, seqAWithoutB, uId, visitMap, safeSettings, evalAWithoutB);
+          const insU = findBestInsertion(
+            hA,
+            seqAWithoutB,
+            uId,
+            visitMap,
+            safeSettings,
+            evalAWithoutB
+          );
           if (!insU) continue;
 
           for (const hB of bEligible) {
@@ -652,6 +771,14 @@ export function computeRoutePlan(
             const insB = findBestInsertion(hB, seqB, blockingId, visitMap, safeSettings, baseEvalB);
             if (!insB) continue;
 
+            const deltaAvoid =
+              insU.eval.avoidCount +
+              insB.eval.avoidCount -
+              (baseEvalA.avoidCount + baseEvalB.avoidCount);
+            const deltaPref =
+              insU.eval.preferredCount +
+              insB.eval.preferredCount -
+              (baseEvalA.preferredCount + baseEvalB.preferredCount);
             const deltaTravel =
               insU.eval.totalTravelMin +
               insB.eval.totalTravelMin -
@@ -663,8 +790,20 @@ export function computeRoutePlan(
 
             if (
               !bestPlan ||
-              deltaTravel < bestPlan.deltaTravel ||
-              (deltaTravel === bestPlan.deltaTravel && deltaDist < bestPlan.deltaDist)
+              isBetterMetric(
+                deltaAvoid,
+                deltaPref,
+                deltaTravel,
+                deltaDist,
+                0,
+                0,
+                bestPlan.deltaAvoid,
+                bestPlan.deltaPref,
+                bestPlan.deltaTravel,
+                bestPlan.deltaDist,
+                0,
+                0
+              )
             ) {
               bestPlan = {
                 hA,
@@ -677,6 +816,8 @@ export function computeRoutePlan(
                 hB,
                 newSeqB: [...seqB.slice(0, insB.pos), blockingId, ...seqB.slice(insB.pos)],
                 evalB: insB.eval,
+                deltaAvoid,
+                deltaPref,
                 deltaTravel,
                 deltaDist,
               };
@@ -710,6 +851,7 @@ export function computeRoutePlan(
 
     // 4a. Intra-route relocate
     for (const helper of helpers) {
+      if (helper.working === false) continue;
       if (Date.now() - startMs >= TIME_LIMIT_MS) break;
       const seq = seqMap.get(helper.id)!;
       if (seq.length < 2) continue;
@@ -725,14 +867,19 @@ export function computeRoutePlan(
           if (
             candEval.feasible &&
             isBetterMetric(
+              candEval.avoidCount,
+              candEval.preferredCount,
               candEval.totalTravelMin,
               candEval.totalDistanceKm,
               candEval.totalWaitMin,
               0,
+              curEval.avoidCount,
+              curEval.preferredCount,
               curEval.totalTravelMin,
               curEval.totalDistanceKm,
               curEval.totalWaitMin,
-              0
+              0,
+              0.01
             )
           ) {
             seqMap.set(helper.id, cand);
@@ -750,6 +897,7 @@ export function computeRoutePlan(
 
     // 4b. Inter-route relocate
     for (const hFrom of helpers) {
+      if (hFrom.working === false) continue;
       if (Date.now() - startMs >= TIME_LIMIT_MS) break;
       const seqFrom = seqMap.get(hFrom.id)!;
       const evalFrom = evalMap.get(hFrom.id)!;
@@ -758,7 +906,12 @@ export function computeRoutePlan(
         const vId = seqFrom[i];
         const vElig = eligibleMap.get(vId) || [];
         const seqFromWithout = [...seqFrom.slice(0, i), ...seqFrom.slice(i + 1)];
-        const evalFromWithout = evaluateHelperSequence(hFrom, seqFromWithout, visitMap, safeSettings);
+        const evalFromWithout = evaluateHelperSequence(
+          hFrom,
+          seqFromWithout,
+          visitMap,
+          safeSettings
+        );
         if (!evalFromWithout.feasible) continue;
 
         for (const hTo of vElig) {
@@ -768,14 +921,31 @@ export function computeRoutePlan(
           const ins = findBestInsertion(hTo, seqTo, vId, visitMap, safeSettings, evalTo);
           if (!ins) continue;
 
+          const oldAvoid = evalFrom.avoidCount + evalTo.avoidCount;
+          const newAvoid = evalFromWithout.avoidCount + ins.eval.avoidCount;
+          const oldPref = evalFrom.preferredCount + evalTo.preferredCount;
+          const newPref = evalFromWithout.preferredCount + ins.eval.preferredCount;
           const oldTravel = evalFrom.totalTravelMin + evalTo.totalTravelMin;
           const newTravel = evalFromWithout.totalTravelMin + ins.eval.totalTravelMin;
           const oldDist = evalFrom.totalDistanceKm + evalTo.totalDistanceKm;
           const newDist = evalFromWithout.totalDistanceKm + ins.eval.totalDistanceKm;
 
           if (
-            newTravel < oldTravel ||
-            (newTravel === oldTravel && oldDist - newDist > 0.01)
+            isBetterMetric(
+              newAvoid,
+              newPref,
+              newTravel,
+              newDist,
+              0,
+              0,
+              oldAvoid,
+              oldPref,
+              oldTravel,
+              oldDist,
+              0,
+              0,
+              0.01
+            )
           ) {
             seqMap.set(hFrom.id, seqFromWithout);
             evalMap.set(hFrom.id, evalFromWithout);
@@ -793,13 +963,15 @@ export function computeRoutePlan(
 
     // 4c. Inter-route swap (1-1)
     for (let a = 0; a < helpers.length; a++) {
-      if (Date.now() - startMs >= TIME_LIMIT_MS) break;
       const hA = helpers[a];
+      if (hA.working === false) continue;
+      if (Date.now() - startMs >= TIME_LIMIT_MS) break;
       const seqA = seqMap.get(hA.id)!;
       const evalA = evalMap.get(hA.id)!;
 
       for (let b = a + 1; b < helpers.length; b++) {
         const hB = helpers[b];
+        if (hB.working === false) continue;
         const seqB = seqMap.get(hB.id)!;
         const evalB = evalMap.get(hB.id)!;
 
@@ -821,14 +993,31 @@ export function computeRoutePlan(
             const resB = evaluateHelperSequence(hB, candB, visitMap, safeSettings);
             if (!resB.feasible) continue;
 
+            const oldAvoid = evalA.avoidCount + evalB.avoidCount;
+            const newAvoid = resA.avoidCount + resB.avoidCount;
+            const oldPref = evalA.preferredCount + evalB.preferredCount;
+            const newPref = resA.preferredCount + resB.preferredCount;
             const oldTravel = evalA.totalTravelMin + evalB.totalTravelMin;
             const newTravel = resA.totalTravelMin + resB.totalTravelMin;
             const oldDist = evalA.totalDistanceKm + evalB.totalDistanceKm;
             const newDist = resA.totalDistanceKm + resB.totalDistanceKm;
 
             if (
-              newTravel < oldTravel ||
-              (newTravel === oldTravel && oldDist - newDist > 0.01)
+              isBetterMetric(
+                newAvoid,
+                newPref,
+                newTravel,
+                newDist,
+                0,
+                0,
+                oldAvoid,
+                oldPref,
+                oldTravel,
+                oldDist,
+                0,
+                0,
+                0.01
+              )
             ) {
               seqMap.set(hA.id, candA);
               evalMap.set(hA.id, resA);
@@ -873,11 +1062,44 @@ export function computeRoutePlan(
     });
   }
 
+  // Build final routes and attach explanation notes on △ (avoid) stops
+  let avoidAssignedCount = 0;
+  let preferredAssignedCount = 0;
+
   const routes: HelperRoute[] = helpers.map((helper) => {
     const evalRes = evalMap.get(helper.id)!;
+    const stops: RouteStop[] = evalRes.stops.map((stop) => {
+      if (stop.compatibility === 'preferred') preferredAssignedCount += 1;
+      if (stop.compatibility === 'avoid') {
+        avoidAssignedCount += 1;
+        const visit = visitMap.get(stop.visitId);
+        let note = '他候補が対応不可のため割り当てました。';
+        if (visit) {
+          const others = helpers.filter((h) => h.id !== helper.id);
+          if (others.length === 0) {
+            note = '他に登録されているヘルパーがいないため割り当てました。';
+          } else {
+            const detail = others.map((other) =>
+              explainHelperConflict(
+                other,
+                visit,
+                evalMap.get(other.id)?.stops || [],
+                visitMap,
+                safeSettings,
+                true
+              )
+            );
+            note = `他候補が対応不可のため割当（${detail.join('／')}）`;
+          }
+        }
+        return { ...stop, compatibilityNote: note };
+      }
+      return stop;
+    });
+
     return {
       helperId: helper.id,
-      stops: evalRes.stops,
+      stops,
       totalTravelMin: evalRes.totalTravelMin,
       totalDistanceKm: Math.round(evalRes.totalDistanceKm * 100) / 100,
       totalCareMin: evalRes.totalCareMin,
@@ -904,5 +1126,7 @@ export function computeRoutePlan(
     assignedCount,
     totalTravelMin,
     totalDistanceKm,
+    avoidAssignedCount,
+    preferredAssignedCount,
   };
 }

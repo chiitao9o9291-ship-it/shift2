@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Helper, LatLng, Visit } from '../types/domain';
+import {
+  COMPATIBILITY_META,
+  COMPATIBILITY_ORDER,
+  type ClientMaster,
+  type CompatibilityLevel,
+  type DailyVisit,
+  type HelperMaster,
+  type LatLng,
+  type Visit,
+} from '../types/domain';
+import { formatJapaneseDate } from '../lib/date';
 import { parseTimeToMin } from '../lib/time';
 import {
   IconCheck,
@@ -11,30 +21,41 @@ import {
   IconTrash,
 } from './Icons';
 
+export interface VisitFormSavePayload {
+  dailyVisit: DailyVisit;
+  client: ClientMaster;
+}
+
 interface VisitTabProps {
-  helpers: Helper[];
-  visits: Visit[];
+  selectedDate: string;
+  helperMasters: HelperMaster[];
+  clients: ClientMaster[];
+  dayVisits: Visit[];
   editVisitRequest: { visitId: string; token: number } | null;
   onConsumeEditVisitRequest: () => void;
   pendingPickedLoc: { token: number; location: LatLng } | null;
   onConsumePickedLoc: () => void;
-  onSaveVisit: (visit: Visit) => void;
+  onSaveVisit: (payload: VisitFormSavePayload) => void;
   onRequestDeleteVisit: (visit: Visit) => void;
   onStartPinPick: (
     label: string,
     visitId: string | undefined,
+    clientId: string | undefined,
     currentLoc: LatLng | null,
     fromForm: boolean
   ) => void;
   onOpenBulkImport: () => void;
+  onOpenCopyDay: () => void;
   onSelectVisitOnMap: (visitId: string) => void;
 }
 
 const DURATION_PRESETS = [30, 45, 60, 90];
 
 export function VisitTab({
-  helpers,
-  visits,
+  selectedDate,
+  helperMasters,
+  clients,
+  dayVisits,
   editVisitRequest,
   onConsumeEditVisitRequest,
   pendingPickedLoc,
@@ -43,54 +64,86 @@ export function VisitTab({
   onRequestDeleteVisit,
   onStartPinPick,
   onOpenBulkImport,
+  onOpenCopyDay,
   onSelectVisitOnMap,
 }: VisitTabProps) {
   const [formOpen, setFormOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingVisitId, setEditingVisitId] = useState<string | null>(null);
+  const [selectedClientId, setSelectedClientId] = useState<string>('');
   const [clientLabel, setClientLabel] = useState('');
   const [memo, setMemo] = useState('');
+  const [dayMemo, setDayMemo] = useState('');
   const [location, setLocation] = useState<LatLng | null>(null);
   const [windowStart, setWindowStart] = useState('09:00');
   const [windowEnd, setWindowEnd] = useState('10:00');
   const [durationMin, setDurationMin] = useState<number>(60);
   const [requiredHelperId, setRequiredHelperId] = useState<string>('');
-  const [ngHelperIds, setNgHelperIds] = useState<string[]>([]);
+  const [compatibility, setCompatibility] = useState<Record<string, CompatibilityLevel>>({});
   const [error, setError] = useState<string | null>(null);
 
-  const helperMap = useMemo(() => new Map(helpers.map((h) => [h.id, h])), [helpers]);
+  const helperMap = useMemo(
+    () => new Map(helperMasters.map((h) => [h.id, h])),
+    [helperMasters]
+  );
+  const clientMap = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
 
   const sortedVisits = useMemo(() => {
-    return [...visits].sort((a, b) => {
+    return [...dayVisits].sort((a, b) => {
       const aMin = parseTimeToMin(a.windowStart) ?? 9999;
       const bMin = parseTimeToMin(b.windowStart) ?? 9999;
       if (aMin !== bMin) return aMin - bMin;
       return a.clientLabel.localeCompare(b.clientLabel, 'ja');
     });
-  }, [visits]);
+  }, [dayVisits]);
+
+  const applyClientFields = (client: ClientMaster) => {
+    setSelectedClientId(client.id);
+    setClientLabel(client.clientLabel);
+    setMemo(client.memo);
+    setLocation(client.location);
+    setRequiredHelperId(client.requiredHelperId || '');
+    setCompatibility({ ...client.compatibility });
+  };
 
   const openEditForm = (visit: Visit) => {
-    setEditingId(visit.id);
-    setClientLabel(visit.clientLabel);
-    setMemo(visit.memo);
-    setLocation(visit.location);
+    const client = visit.clientId ? clientMap.get(visit.clientId) : undefined;
+    setEditingVisitId(visit.id);
+    if (client) {
+      applyClientFields(client);
+      // Extract dayMemo if combined string starts with client.memo + ' / '
+      if (client.memo && visit.memo.startsWith(client.memo + ' / ')) {
+        setDayMemo(visit.memo.slice(client.memo.length + 3));
+      } else if (!client.memo && visit.memo) {
+        setDayMemo(visit.memo);
+      } else {
+        setDayMemo('');
+      }
+    } else {
+      setSelectedClientId('');
+      setClientLabel(visit.clientLabel);
+      setMemo(visit.memo);
+      setDayMemo('');
+      setLocation(visit.location);
+      setRequiredHelperId(visit.requiredHelperId || '');
+      setCompatibility({ ...(visit.compatibility || {}) });
+    }
     setWindowStart(visit.windowStart);
     setWindowEnd(visit.windowEnd);
     setDurationMin(visit.durationMin);
-    setRequiredHelperId(visit.requiredHelperId || '');
-    setNgHelperIds(visit.ngHelperIds);
     setError(null);
     setFormOpen(true);
   };
 
   useEffect(() => {
     if (editVisitRequest) {
-      const target = visits.find((v) => v.id === editVisitRequest.visitId);
+      const target = dayVisits.find((v) => v.id === editVisitRequest.visitId);
       if (target) {
         openEditForm(target);
       }
       onConsumeEditVisitRequest();
     }
-  }, [editVisitRequest, visits, onConsumeEditVisitRequest]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editVisitRequest]);
 
   useEffect(() => {
     if (pendingPickedLoc && formOpen) {
@@ -100,36 +153,64 @@ export function VisitTab({
   }, [pendingPickedLoc, formOpen, onConsumePickedLoc]);
 
   const openNewForm = () => {
-    setEditingId(null);
+    setEditingVisitId(null);
+    setSelectedClientId('');
     setClientLabel('');
     setMemo('');
+    setDayMemo('');
     setLocation(null);
     setWindowStart('09:00');
     setWindowEnd('10:00');
     setDurationMin(60);
     setRequiredHelperId('');
-    setNgHelperIds([]);
+    setCompatibility({});
     setError(null);
     setFormOpen(true);
   };
 
   const closeForm = () => {
     setFormOpen(false);
-    setEditingId(null);
+    setEditingVisitId(null);
     setError(null);
   };
 
-  const toggleNgHelper = (helperId: string) => {
-    if (requiredHelperId === helperId) return;
-    setNgHelperIds((prev) =>
-      prev.includes(helperId) ? prev.filter((id) => id !== helperId) : [...prev, helperId]
-    );
+  const handleSelectClientPreset = (val: string) => {
+    if (!val) {
+      setSelectedClientId('');
+      setClientLabel('');
+      setMemo('');
+      setLocation(null);
+      setRequiredHelperId('');
+      setCompatibility({});
+      return;
+    }
+    const found = clientMap.get(val);
+    if (found) {
+      applyClientFields(found);
+    }
+  };
+
+  const handleSetCompatibility = (helperId: string, level: CompatibilityLevel) => {
+    if (level === 'ng' && requiredHelperId === helperId) return;
+    setCompatibility((prev) => {
+      const next = { ...prev };
+      if (level === 'normal') {
+        delete next[helperId];
+      } else {
+        next[helperId] = level;
+      }
+      return next;
+    });
   };
 
   const handleRequiredChange = (val: string) => {
     setRequiredHelperId(val);
-    if (val) {
-      setNgHelperIds((prev) => prev.filter((id) => id !== val));
+    if (val && compatibility[val] === 'ng') {
+      setCompatibility((prev) => {
+        const next = { ...prev };
+        delete next[val];
+        return next;
+      });
     }
   };
 
@@ -160,36 +241,66 @@ export function VisitTab({
       return;
     }
 
-    const saved: Visit = {
-      id: editingId || `visit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    const clientId =
+      selectedClientId || `client_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const cleanedCompat: Record<string, CompatibilityLevel> = {};
+    Object.entries(compatibility).forEach(([hId, lvl]) => {
+      if (lvl === 'normal') return;
+      if (lvl === 'ng' && hId === requiredHelperId) return;
+      if (helperMap.has(hId)) cleanedCompat[hId] = lvl;
+    });
+
+    const client: ClientMaster = {
+      id: clientId,
       clientLabel: trimmedLabel,
       memo: memo.trim(),
       location,
+      requiredHelperId: requiredHelperId || null,
+      compatibility: cleanedCompat,
+    };
+
+    const dailyVisit: DailyVisit = {
+      id:
+        editingVisitId || `visit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      clientId,
       windowStart,
       windowEnd,
       durationMin: dur,
-      requiredHelperId: requiredHelperId || null,
-      ngHelperIds: ngHelperIds.filter((id) => id !== requiredHelperId),
+      dayMemo: dayMemo.trim() || undefined,
     };
-    onSaveVisit(saved);
+
+    onSaveVisit({ dailyVisit, client });
     closeForm();
   };
 
-  const missingPinCount = visits.filter((v) => !v.location).length;
+  const missingPinCount = dayVisits.filter((v) => !v.location).length;
+  const dateLabel = formatJapaneseDate(selectedDate);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
       <div className="section-header">
-        <h2 className="section-title">訪問予定一覧（{visits.length}件）</h2>
+        <h2 className="section-title">
+          {dateLabel} の訪問予定（{dayVisits.length}件）
+        </h2>
         {!formOpen && (
           <div className="section-actions">
+            <button
+              id="btn-open-copy-day"
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onOpenCopyDay}
+            >
+              <IconPaste size={14} />
+              <span>他日からコピー</span>
+            </button>
             <button
               id="btn-open-bulk-import"
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={onOpenBulkImport}
             >
-              <IconPaste size={15} />
+              <IconPaste size={14} />
               <span>定型文を取り込み</span>
             </button>
             <button
@@ -208,7 +319,8 @@ export function VisitTab({
       {missingPinCount > 0 && !formOpen && (
         <div className="notice-banner notice-banner-warn" style={{ margin: 0 }}>
           <span>
-            位置ピンが未設定の訪問先が <strong>{missingPinCount}件</strong> あります。ルート計算に含めるには「未設定」ボタンを押して地図上でピンを置いてください。
+            位置ピンが未設定の訪問先が <strong>{missingPinCount}件</strong>{' '}
+            あります。ルート計算に含めるには「未設定」ボタンを押して地図上でピンを置いてください。
           </span>
         </div>
       )}
@@ -217,12 +329,38 @@ export function VisitTab({
         <form className="form-card" onSubmit={handleSubmit} noValidate>
           <h3 className="form-title">
             <IconPin size={17} />
-            <span>{editingId ? '訪問予定を編集' : '訪問予定を新規登録'}</span>
+            <span>
+              {editingVisitId
+                ? `訪問予定を編集（${dateLabel}）`
+                : `訪問予定を新規登録（${dateLabel}）`}
+            </span>
           </h3>
+
+          {!editingVisitId && clients.length > 0 && (
+            <div className="form-field">
+              <label htmlFor="visit-client-preset" className="form-label">
+                登録済み利用者から選ぶ（共通マスタ）
+              </label>
+              <select
+                id="visit-client-preset"
+                className="select"
+                value={selectedClientId}
+                onChange={(e) => handleSelectClientPreset(e.target.value)}
+              >
+                <option value="">＋ 新しく利用者を登録する</option>
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.clientLabel}
+                    {c.location ? '（ピン済）' : '（ピン未設定）'}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="form-field">
             <label htmlFor="visit-label-input" className="form-label">
-              利用者ID・記号 <span style={{ color: 'var(--danger-fg)' }}>*</span>
+              利用者ID・記号（共通） <span style={{ color: 'var(--danger-fg)' }}>*</span>
             </label>
             <input
               id="visit-label-input"
@@ -241,7 +379,7 @@ export function VisitTab({
 
           <div className="form-field">
             <label htmlFor="visit-memo-input" className="form-label">
-              番地・手元用メモ（任意）
+              番地・手元用メモ（共通・任意）
             </label>
             <textarea
               id="visit-memo-input"
@@ -258,7 +396,7 @@ export function VisitTab({
           </div>
 
           <div className="form-field">
-            <span className="form-label">利用者宅の位置（地図ピン）</span>
+            <span className="form-label">利用者宅の位置（共通・地図ピン）</span>
             <div className="pin-box">
               <div className="pin-status-row">
                 {location ? (
@@ -285,20 +423,23 @@ export function VisitTab({
                 onClick={() =>
                   onStartPinPick(
                     clientLabel.trim() || '訪問先',
-                    editingId || undefined,
+                    editingVisitId || undefined,
+                    selectedClientId || undefined,
                     location,
                     true
                   )
                 }
               >
                 <IconPin size={16} />
-                <span>{location ? '地図上で位置ピンを変更する' : '地図をタップして位置を設定'}</span>
+                <span>
+                  {location ? '地図上で位置ピンを変更する' : '地図をタップして位置を設定'}
+                </span>
               </button>
             </div>
           </div>
 
           <div className="form-field">
-            <span className="form-label">希望訪問時間帯</span>
+            <span className="form-label">希望訪問時間帯（{dateLabel}）</span>
             <div className="time-range-row">
               <input
                 id="visit-start-input"
@@ -322,7 +463,7 @@ export function VisitTab({
 
           <div className="form-field">
             <label htmlFor="visit-duration-input" className="form-label">
-              所要時間（分）
+              所要時間（分・{dateLabel}）
             </label>
             <div className="preset-row">
               {DURATION_PRESETS.map((preset) => (
@@ -348,8 +489,23 @@ export function VisitTab({
           </div>
 
           <div className="form-field">
+            <label htmlFor="visit-day-memo" className="form-label">
+              この日だけの連絡メモ（任意）
+            </label>
+            <input
+              id="visit-day-memo"
+              className="input"
+              type="text"
+              placeholder="例：この日は買い物同行あり"
+              value={dayMemo}
+              onChange={(e) => setDayMemo(e.target.value)}
+              maxLength={100}
+            />
+          </div>
+
+          <div className="form-field">
             <label htmlFor="visit-required-helper" className="form-label">
-              必須ヘルパー指定（任意）
+              必須ヘルパー指定（共通・任意）
             </label>
             <select
               id="visit-required-helper"
@@ -357,8 +513,8 @@ export function VisitTab({
               value={requiredHelperId}
               onChange={(e) => handleRequiredChange(e.target.value)}
             >
-              <option value="">指定なし（誰でも担当可）</option>
-              {helpers.map((h) => (
+              <option value="">指定なし（相性設定に従って自動割当）</option>
+              {helperMasters.map((h) => (
                 <option key={h.id} value={h.id}>
                   {h.name}
                 </option>
@@ -366,30 +522,59 @@ export function VisitTab({
             </select>
           </div>
 
-          {helpers.length > 0 && (
+          {helperMasters.length > 0 && (
             <div className="form-field">
-              <span className="form-label">NGヘルパー指定（任意・複数選択可）</span>
-              <div className="preset-row">
-                {helpers.map((h) => {
-                  const isNg = ngHelperIds.includes(h.id);
+              <span className="form-label">ヘルパーごとの相性設定（共通）</span>
+              <span className="form-hint">
+                初期値はすべて「○ 普通」です。「× NG」は絶対除外、「△ できれば避ける」は他候補がない場合のみ割当します。
+              </span>
+              <div className="compat-list">
+                {helperMasters.map((h) => {
+                  const currentLevel: CompatibilityLevel = compatibility[h.id] ?? 'normal';
                   const isReq = requiredHelperId === h.id;
                   return (
-                    <button
-                      key={h.id}
-                      type="button"
-                      disabled={isReq}
-                      className={`chip-btn chip-btn-danger${isNg ? ' active' : ''}`}
-                      onClick={() => toggleNgHelper(h.id)}
-                      title={isReq ? '必須ヘルパーに指定中のためNGにできません' : undefined}
-                    >
-                      {isNg ? `NG: ${h.name}` : h.name}
-                    </button>
+                    <div key={h.id} className="compat-row">
+                      <div className="compat-helper">
+                        <span className="color-dot" style={{ background: h.color }} />
+                        <span className="compat-helper-name">{h.name}</span>
+                      </div>
+                      <div
+                        className="compat-group"
+                        role="radiogroup"
+                        aria-label={`${h.name}との相性`}
+                      >
+                        {COMPATIBILITY_ORDER.map((lvl) => {
+                          const meta = COMPATIBILITY_META[lvl];
+                          const active = currentLevel === lvl;
+                          const disabled = lvl === 'ng' && isReq;
+                          return (
+                            <button
+                              key={lvl}
+                              id={`compat-${h.id}-${lvl}`}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              disabled={disabled}
+                              className={`compat-btn compat-btn-${lvl}${active ? ' active' : ''}`}
+                              title={
+                                disabled
+                                  ? '必須ヘルパーに指定中のため×NGにできません'
+                                  : meta.label
+                              }
+                              onClick={() => handleSetCompatibility(h.id, lvl)}
+                            >
+                              <span className="compat-symbol">{meta.symbol}</span>
+                              <span className="compat-label">
+                                {lvl === 'avoid' ? '回避' : meta.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   );
                 })}
               </div>
-              <span className="form-hint">
-                必須ヘルパーとNGヘルパーを同時に同じ担当者へ設定することはできません。
-              </span>
             </div>
           )}
 
@@ -405,7 +590,7 @@ export function VisitTab({
             </button>
             <button id="btn-save-visit" type="submit" className="btn btn-primary">
               <IconCheck size={16} />
-              <span>{editingId ? '変更を保存' : '訪問予定を登録'}</span>
+              <span>{editingVisitId ? '変更を保存' : '訪問予定を登録'}</span>
             </button>
           </div>
         </form>
@@ -416,18 +601,22 @@ export function VisitTab({
           <span className="empty-icon">
             <IconPin size={24} />
           </span>
-          <p className="empty-title">訪問予定がまだありません</p>
+          <p className="empty-title">{dateLabel} の訪問予定はまだありません</p>
           <p className="empty-desc">
-            1件ずつ登録するか、定型メモをまとめてコピー＆ペーストして確認プレビューから取り込めます。
+            1件ずつ追加するほか、別の日の予定をコピーしたり、定型メモをまとめて取り込むことができます。
           </p>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'center' }}>
             <button type="button" className="btn btn-primary" onClick={openNewForm}>
               <IconPlus size={16} />
               <span>訪問先を追加</span>
             </button>
+            <button type="button" className="btn btn-secondary" onClick={onOpenCopyDay}>
+              <IconPaste size={16} />
+              <span>他日からコピー</span>
+            </button>
             <button type="button" className="btn btn-secondary" onClick={onOpenBulkImport}>
               <IconPaste size={16} />
-              <span>定型文をコピペ取り込み</span>
+              <span>定型文を取り込み</span>
             </button>
           </div>
         </div>
@@ -437,9 +626,12 @@ export function VisitTab({
             const reqHelper = visit.requiredHelperId
               ? helperMap.get(visit.requiredHelperId)
               : undefined;
-            const ngNames = visit.ngHelperIds
-              .map((id) => helperMap.get(id)?.name)
-              .filter((n): n is string => Boolean(n));
+            const compatEntries = Object.entries(visit.compatibility || {})
+              .filter(([hId, lvl]) => helperMap.has(hId) && lvl !== 'normal')
+              .map(([hId, lvl]) => ({
+                helperName: helperMap.get(hId)!.name,
+                level: lvl,
+              }));
 
             return (
               <article key={visit.id} className="entity-card">
@@ -449,9 +641,19 @@ export function VisitTab({
                     {reqHelper && (
                       <span className="badge badge-info">必須：{reqHelper.name}</span>
                     )}
-                    {ngNames.length > 0 && (
-                      <span className="badge badge-danger">NG：{ngNames.join('・')}</span>
-                    )}
+                    {compatEntries.map((entry) => {
+                      const cls =
+                        entry.level === 'preferred'
+                          ? 'badge-safe'
+                          : entry.level === 'avoid'
+                          ? 'badge-warn'
+                          : 'badge-danger';
+                      return (
+                        <span key={`${entry.helperName}-${entry.level}`} className={`badge ${cls}`}>
+                          {COMPATIBILITY_META[entry.level].symbol} {entry.helperName}
+                        </span>
+                      );
+                    })}
                   </div>
                   {visit.location ? (
                     <button
@@ -468,7 +670,15 @@ export function VisitTab({
                     <button
                       type="button"
                       className="pin-missing-btn"
-                      onClick={() => onStartPinPick(visit.clientLabel, visit.id, null, false)}
+                      onClick={() =>
+                        onStartPinPick(
+                          visit.clientLabel,
+                          visit.id,
+                          visit.clientId,
+                          null,
+                          false
+                        )
+                      }
                     >
                       <IconPin size={13} />
                       <span>未設定・地図で設定</span>
@@ -497,7 +707,7 @@ export function VisitTab({
                     onClick={() => openEditForm(visit)}
                   >
                     <IconEdit size={14} />
-                    <span>編集</span>
+                    <span>編集・相性</span>
                   </button>
                   <button
                     type="button"
@@ -505,7 +715,7 @@ export function VisitTab({
                     onClick={() => onRequestDeleteVisit(visit)}
                   >
                     <IconTrash size={14} />
-                    <span>削除</span>
+                    <span>この日から削除</span>
                   </button>
                 </div>
               </article>

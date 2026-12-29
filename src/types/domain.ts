@@ -1,10 +1,32 @@
 export type TravelMode = 'walk' | 'bicycle' | 'car';
 
+export type CompatibilityLevel = 'preferred' | 'normal' | 'avoid' | 'ng';
+
+export const COMPATIBILITY_ORDER: readonly CompatibilityLevel[] = [
+  'preferred',
+  'normal',
+  'avoid',
+  'ng',
+] as const;
+
+export const COMPATIBILITY_META: Record<
+  CompatibilityLevel,
+  { symbol: string; label: string; shortLabel: string }
+> = {
+  preferred: { symbol: '◎', label: '優先', shortLabel: '◎優先' },
+  normal: { symbol: '○', label: '普通', shortLabel: '○普通' },
+  avoid: { symbol: '△', label: 'できれば避ける', shortLabel: '△回避' },
+  ng: { symbol: '×', label: 'NG', shortLabel: '×NG' },
+};
+
 export interface LatLng {
   lat: number;
   lng: number;
 }
 
+/**
+ * Resolved helper view for a specific date (used by router & map).
+ */
 export interface Helper {
   id: string;
   name: string;
@@ -14,10 +36,15 @@ export interface Helper {
   baseLocation: LatLng | null;
   baseLabel?: string;
   color: string;
+  working?: boolean;
 }
 
+/**
+ * Resolved visit view for a specific date (used by router & map).
+ */
 export interface Visit {
   id: string;
+  clientId?: string;
   clientLabel: string;
   memo: string;
   location: LatLng | null;
@@ -26,6 +53,75 @@ export interface Visit {
   durationMin: number;
   requiredHelperId: string | null;
   ngHelperIds: string[];
+  compatibility?: Record<string, CompatibilityLevel>;
+}
+
+export function getVisitCompatibility(
+  visit: Pick<Visit, 'compatibility' | 'ngHelperIds'>,
+  helperId: string
+): CompatibilityLevel {
+  if (visit.compatibility?.[helperId] === 'ng' || visit.ngHelperIds.includes(helperId)) {
+    return 'ng';
+  }
+  return visit.compatibility?.[helperId] ?? 'normal';
+}
+
+/**
+ * Shared helper master reused across all calendar dates.
+ */
+export interface HelperMaster {
+  id: string;
+  name: string;
+  defaultAvailableStart: string; // HH:MM
+  defaultAvailableEnd: string;   // HH:MM
+  travelMode: TravelMode;
+  baseLocation: LatLng | null;
+  baseLabel?: string;
+  color: string;
+}
+
+/**
+ * Shared client master reused across all calendar dates.
+ */
+export interface ClientMaster {
+  id: string;
+  clientLabel: string;
+  memo: string;
+  location: LatLng | null;
+  requiredHelperId: string | null;
+  compatibility: Record<string, CompatibilityLevel>;
+}
+
+/**
+ * Per-date helper shift override.
+ */
+export interface DailyHelperShift {
+  helperId: string;
+  working: boolean;
+  availableStart: string; // HH:MM
+  availableEnd: string;   // HH:MM
+}
+
+/**
+ * Per-date visit entry referencing ClientMaster.
+ */
+export interface DailyVisit {
+  id: string;
+  clientId: string;
+  windowStart: string; // HH:MM
+  windowEnd: string;   // HH:MM
+  durationMin: number;
+  dayMemo?: string;
+}
+
+/**
+ * Stored plan for a single calendar date (YYYY-MM-DD).
+ */
+export interface DailyPlan {
+  date: string;
+  helperShifts: Record<string, DailyHelperShift>;
+  visits: DailyVisit[];
+  routeResult: RoutePlanResult | null;
 }
 
 export interface TravelSettings {
@@ -49,6 +145,8 @@ export interface RouteStop {
   distanceFromPrevKm: number;
   waitMin: number;
   fromBase: boolean;
+  compatibility?: CompatibilityLevel;
+  compatibilityNote?: string;
 }
 
 export interface HelperRoute {
@@ -76,6 +174,8 @@ export interface RoutePlanResult {
   assignedCount: number;
   totalTravelMin: number;
   totalDistanceKm: number;
+  avoidAssignedCount?: number;
+  preferredAssignedCount?: number;
 }
 
 export interface ParsedVisitDraft {
@@ -93,16 +193,17 @@ export interface ParsedVisitDraft {
 }
 
 export interface AppState {
-  version: 1;
-  helpers: Helper[];
-  visits: Visit[];
+  version: 2;
+  selectedDate: string;
+  helpers: HelperMaster[];
+  clients: ClientMaster[];
+  days: Record<string, DailyPlan>;
   settings: TravelSettings;
-  routeResult: RoutePlanResult | null;
 }
 
 export type PinPickTarget =
   | { kind: 'helper-base'; helperId?: string; label: string }
-  | { kind: 'visit-location'; visitId?: string; label: string }
+  | { kind: 'visit-location'; visitId?: string; clientId?: string; label: string }
   | null;
 
 export type ActiveTab = 'helpers' | 'visits' | 'results';

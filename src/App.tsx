@@ -1,13 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActiveTab,
   AppState,
-  Helper,
+  ClientMaster,
+  DailyHelperShift,
+  DailyVisit,
+  HelperMaster,
   LatLng,
   PinPickTarget,
   TravelSettings,
   Visit,
 } from './types/domain';
+import { formatJapaneseDate, getTodayDateKey } from './lib/date';
+import {
+  copyDayPlan,
+  getOrCreateDayPlan,
+  resolveDayHelpers,
+  resolveDayVisits,
+} from './lib/schedule';
 import {
   clearAllAppData,
   createEmptyState,
@@ -15,13 +25,18 @@ import {
   saveAppState,
 } from './lib/storage';
 import { computeRoutePlan } from './lib/router';
-import { createDummyData } from './lib/dummyData';
+import { createDummyV2Data } from './lib/dummyData';
 import { Header } from './components/Header';
+import { WeekBar } from './components/WeekBar';
 import { MapPanel } from './components/MapPanel';
 import { HelperTab } from './components/HelperTab';
-import { VisitTab } from './components/VisitTab';
+import { VisitTab, type VisitFormSavePayload } from './components/VisitTab';
 import { ResultTab } from './components/ResultTab';
-import { BulkImportModal } from './components/BulkImportModal';
+import {
+  BulkImportModal,
+  type ApprovedBulkVisitItem,
+} from './components/BulkImportModal';
+import { CopyDayModal } from './components/CopyDayModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ConfirmDialog, WipeAllDataDialog } from './components/ConfirmDialog';
 import {
@@ -33,7 +48,7 @@ import {
 } from './components/Icons';
 
 type ConfirmRequest =
-  | { kind: 'delete-helper'; helper: Helper; refCount: number }
+  | { kind: 'delete-helper'; helper: HelperMaster; refCount: number }
   | { kind: 'delete-visit'; visit: Visit }
   | { kind: 'overwrite-route' }
   | { kind: 'load-dummy' }
@@ -52,16 +67,34 @@ interface ToastState {
 }
 
 export function App() {
+  const todayDate = useMemo(() => getTodayDateKey(), []);
   const initialLoadRef = useRef<ReturnType<typeof loadAppState> | null>(null);
   if (initialLoadRef.current === null) {
     initialLoadRef.current = loadAppState();
   }
 
   const [appState, setAppState] = useState<AppState>(() => initialLoadRef.current!.state);
-  const [storageBanner, setStorageBanner] = useState<string | null>(() => {
-    if (initialLoadRef.current!.storageError) return initialLoadRef.current!.storageError;
-    if (initialLoadRef.current!.recoveredFromCorrupt) {
-      return '保存データの一部が破損していたため、安全な初期状態で起動しました。';
+  const [storageBanner, setStorageBanner] = useState<{
+    message: string;
+    tone: 'warn' | 'info';
+  } | null>(() => {
+    const init = initialLoadRef.current!;
+    if (init.storageError) {
+      return { message: init.storageError, tone: 'warn' };
+    }
+    if (init.recoveredFromCorrupt) {
+      return {
+        message: '保存データの一部が破損していたため、安全な初期状態で起動しました。',
+        tone: 'warn',
+      };
+    }
+    if (init.migratedFromV1) {
+      return {
+        message: `以前の1日分データを「今日（${formatJapaneseDate(
+          init.state.selectedDate
+        )}）」の予定として自動移行しました。ヘルパーと利用者の基本情報は全日付で共通利用できます。`,
+        tone: 'info',
+      };
     }
     return null;
   });
@@ -78,12 +111,35 @@ export function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [copyDayOpen, setCopyDayOpen] = useState(false);
   const [privacyInfoOpen, setPrivacyInfoOpen] = useState(false);
   const [wipeDialogOpen, setWipeDialogOpen] = useState(false);
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(false);
+
+  const activeDayPlan = useMemo(
+    () => getOrCreateDayPlan(appState.days, appState.selectedDate),
+    [appState.days, appState.selectedDate]
+  );
+
+  const dayHelpers = useMemo(
+    () => resolveDayHelpers(appState.helpers, activeDayPlan),
+    [appState.helpers, activeDayPlan]
+  );
+
+  const dayVisits = useMemo(
+    () => resolveDayVisits(appState.clients, activeDayPlan),
+    [appState.clients, activeDayPlan]
+  );
+
+  const routeResult = activeDayPlan.routeResult;
+
+  const totalScheduledVisitsAllDays = useMemo(
+    () => Object.values(appState.days).reduce((sum, d) => sum + d.visits.length, 0),
+    [appState.days]
+  );
 
   const showToast = useCallback(
     (message: string, tone: ToastState['tone'] = 'default') => {
@@ -94,12 +150,12 @@ export function App() {
       toastTimerRef.current = window.setTimeout(() => {
         setToast(null);
         toastTimerRef.current = null;
-      }, 3600);
+      }, 3800);
     },
     []
   );
 
-  // Persist changes to browser localStorage only
+  // Persist changes strictly to browser localStorage
   useEffect(() => {
     if (skipNextSaveRef.current) {
       skipNextSaveRef.current = false;
@@ -107,7 +163,7 @@ export function App() {
     }
     const err = saveAppState(appState);
     if (err) {
-      setStorageBanner(err);
+      setStorageBanner({ message: err, tone: 'warn' });
     }
   }, [appState]);
 
@@ -119,9 +175,19 @@ export function App() {
     };
   }, []);
 
-  // Helper CRUD
+  // Date navigation
+  const handleSelectDate = useCallback((dateKey: string) => {
+    setAppState((prev) =>
+      prev.selectedDate === dateKey ? prev : { ...prev, selectedDate: dateKey }
+    );
+    setSelectedVisitId(null);
+    setSelectedHelperFilter(null);
+    setFitTrigger((n) => n + 1);
+  }, []);
+
+  // Helper master CRUD & daily shift override
   const handleSaveHelper = useCallback(
-    (helper: Helper) => {
+    (helper: HelperMaster) => {
       setAppState((prev) => {
         const exists = prev.helpers.some((h) => h.id === helper.id);
         const helpers = exists
@@ -130,33 +196,73 @@ export function App() {
         return { ...prev, helpers };
       });
       setFitTrigger((n) => n + 1);
-      showToast(`「${helper.name}」を端末内に保存しました`, 'safe');
+      showToast(`「${helper.name}」の共通情報を端末内に保存しました`, 'safe');
     },
     [showToast]
   );
 
+  const handleUpdateDailyShift = useCallback((helperId: string, shift: DailyHelperShift) => {
+    setAppState((prev) => {
+      const date = prev.selectedDate;
+      const day = getOrCreateDayPlan(prev.days, date);
+      return {
+        ...prev,
+        days: {
+          ...prev.days,
+          [date]: {
+            ...day,
+            helperShifts: {
+              ...day.helperShifts,
+              [helperId]: shift,
+            },
+          },
+        },
+      };
+    });
+  }, []);
+
   const handleRequestDeleteHelper = useCallback(
-    (helper: Helper) => {
-      const refCount = appState.visits.filter(
-        (v) => v.requiredHelperId === helper.id || v.ngHelperIds.includes(helper.id)
+    (helper: HelperMaster) => {
+      const refCount = appState.clients.filter(
+        (c) =>
+          c.requiredHelperId === helper.id ||
+          (c.compatibility[helper.id] && c.compatibility[helper.id] !== 'normal')
       ).length;
       setConfirmRequest({ kind: 'delete-helper', helper, refCount });
     },
-    [appState.visits]
+    [appState.clients]
   );
 
-  // Visit CRUD
+  // Visit & Client master CRUD
   const handleSaveVisit = useCallback(
-    (visit: Visit) => {
+    ({ dailyVisit, client }: VisitFormSavePayload) => {
       setAppState((prev) => {
-        const exists = prev.visits.some((v) => v.id === visit.id);
-        const visits = exists
-          ? prev.visits.map((v) => (v.id === visit.id ? visit : v))
-          : [...prev.visits, visit];
-        return { ...prev, visits };
+        const clientExists = prev.clients.some((c) => c.id === client.id);
+        const clients = clientExists
+          ? prev.clients.map((c) => (c.id === client.id ? client : c))
+          : [...prev.clients, client];
+
+        const date = prev.selectedDate;
+        const day = getOrCreateDayPlan(prev.days, date);
+        const visitExists = day.visits.some((v) => v.id === dailyVisit.id);
+        const visits = visitExists
+          ? day.visits.map((v) => (v.id === dailyVisit.id ? dailyVisit : v))
+          : [...day.visits, dailyVisit];
+
+        return {
+          ...prev,
+          clients,
+          days: {
+            ...prev.days,
+            [date]: {
+              ...day,
+              visits,
+            },
+          },
+        };
       });
       setFitTrigger((n) => n + 1);
-      showToast(`「${visit.clientLabel}」を端末内に保存しました`, 'safe');
+      showToast(`「${client.clientLabel}」の予定と相性設定を保存しました`, 'safe');
     },
     [showToast]
   );
@@ -166,15 +272,95 @@ export function App() {
   }, []);
 
   const handleApproveBulkImport = useCallback(
-    (newVisits: Visit[]) => {
-      setAppState((prev) => ({
-        ...prev,
-        visits: [...prev.visits, ...newVisits],
-      }));
+    (items: ApprovedBulkVisitItem[]) => {
+      let reusedCount = 0;
+      let newMissingPinCount = 0;
+
+      setAppState((prev) => {
+        const clients = [...prev.clients];
+        const byLabel = new Map<string, ClientMaster>(
+          clients.map((c) => [c.clientLabel.trim(), c])
+        );
+
+        const date = prev.selectedDate;
+        const day = getOrCreateDayPlan(prev.days, date);
+        const addedVisits: DailyVisit[] = [];
+        const stamp = Date.now();
+
+        items.forEach((item, idx) => {
+          const label = item.clientLabel.trim();
+          let client = byLabel.get(label);
+          let dayMemo: string | undefined;
+
+          if (client) {
+            reusedCount += 1;
+            dayMemo = item.memo || undefined;
+            if (!client.location) newMissingPinCount += 1;
+          } else {
+            client = {
+              id: `client_${stamp}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+              clientLabel: label,
+              memo: item.memo,
+              location: null,
+              requiredHelperId: null,
+              compatibility: {},
+            };
+            clients.push(client);
+            byLabel.set(label, client);
+            newMissingPinCount += 1;
+          }
+
+          addedVisits.push({
+            id: `visit_${stamp}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+            clientId: client.id,
+            windowStart: item.windowStart,
+            windowEnd: item.windowEnd,
+            durationMin: item.durationMin,
+            dayMemo,
+          });
+        });
+
+        return {
+          ...prev,
+          clients,
+          days: {
+            ...prev.days,
+            [date]: {
+              ...day,
+              visits: [...day.visits, ...addedVisits],
+            },
+          },
+        };
+      });
+
       setActiveTab('visits');
-      showToast(`${newVisits.length}件の訪問予定を取り込みました（地図ピンを設定してください）`, 'safe');
+      if (newMissingPinCount > 0) {
+        showToast(
+          `${items.length}件取り込みました（登録済引継 ${reusedCount}件・ピン未設定 ${newMissingPinCount}件）`,
+          'safe'
+        );
+      } else {
+        showToast(`${items.length}件取り込みました（すべて登録済ピン・相性を引継ぎ）`, 'safe');
+      }
     },
     [showToast]
+  );
+
+  // Copy another day
+  const handleConfirmCopyDay = useCallback(
+    (sourceDate: string, includeShifts: boolean) => {
+      setAppState((prev) => copyDayPlan(prev, sourceDate, prev.selectedDate, includeShifts));
+      setSelectedVisitId(null);
+      setSelectedHelperFilter(null);
+      setFitTrigger((n) => n + 1);
+      showToast(
+        `${formatJapaneseDate(sourceDate)} の予定を ${formatJapaneseDate(
+          appState.selectedDate
+        )} にコピーしました`,
+        'safe'
+      );
+    },
+    [appState.selectedDate, showToast]
   );
 
   // Settings
@@ -188,7 +374,12 @@ export function App() {
 
   // Pin picking flow
   const handleStartHelperPinPick = useCallback(
-    (label: string, helperId: string | undefined, currentLoc: LatLng | null, fromForm: boolean) => {
+    (
+      label: string,
+      helperId: string | undefined,
+      currentLoc: LatLng | null,
+      fromForm: boolean
+    ) => {
       setPinPickCtx({
         target: { kind: 'helper-base', helperId, label },
         initialLocation: currentLoc,
@@ -199,9 +390,15 @@ export function App() {
   );
 
   const handleStartVisitPinPick = useCallback(
-    (label: string, visitId: string | undefined, currentLoc: LatLng | null, fromForm: boolean) => {
+    (
+      label: string,
+      visitId: string | undefined,
+      clientId: string | undefined,
+      currentLoc: LatLng | null,
+      fromForm: boolean
+    ) => {
       setPinPickCtx({
-        target: { kind: 'visit-location', visitId, label },
+        target: { kind: 'visit-location', visitId, clientId, label },
         initialLocation: currentLoc,
         fromForm,
       });
@@ -228,14 +425,20 @@ export function App() {
       } else if (target.kind === 'visit-location') {
         if (fromForm) {
           setVisitPickedLoc({ token: Date.now(), location });
-        } else if (target.visitId) {
-          setAppState((prev) => ({
-            ...prev,
-            visits: prev.visits.map((v) =>
-              v.id === target.visitId ? { ...v, location } : v
-            ),
-          }));
-          showToast(`「${target.label}」の位置ピンを設定しました`, 'safe');
+        } else {
+          setAppState((prev) => {
+            const targetClientId =
+              target.clientId ||
+              prev.days[prev.selectedDate]?.visits.find((v) => v.id === target.visitId)?.clientId;
+            if (!targetClientId) return prev;
+            return {
+              ...prev,
+              clients: prev.clients.map((c) =>
+                c.id === targetClientId ? { ...c, location } : c
+              ),
+            };
+          });
+          showToast(`「${target.label}」の位置ピンを設定しました（全日付共通）`, 'safe');
         }
       }
       setPinPickCtx(null);
@@ -243,7 +446,7 @@ export function App() {
     [pinPickCtx, showToast]
   );
 
-  // Route calculation
+  // Route calculation for selectedDate
   const executeRouteCalculation = useCallback(() => {
     try {
       if (appState.helpers.length === 0) {
@@ -251,18 +454,30 @@ export function App() {
         setActiveTab('helpers');
         return;
       }
-      if (appState.visits.length === 0) {
-        showToast('先に「訪問先」を1件以上登録してください', 'warn');
+      if (dayVisits.length === 0) {
+        showToast(
+          `${formatJapaneseDate(appState.selectedDate)} の訪問先を1件以上登録してください`,
+          'warn'
+        );
         setActiveTab('visits');
         return;
       }
 
-      const result = computeRoutePlan(
-        appState.helpers,
-        appState.visits,
-        appState.settings
-      );
-      setAppState((prev) => ({ ...prev, routeResult: result }));
+      const result = computeRoutePlan(dayHelpers, dayVisits, appState.settings);
+      setAppState((prev) => {
+        const date = prev.selectedDate;
+        const day = getOrCreateDayPlan(prev.days, date);
+        return {
+          ...prev,
+          days: {
+            ...prev.days,
+            [date]: {
+              ...day,
+              routeResult: result,
+            },
+          },
+        };
+      });
       setSelectedHelperFilter(null);
       setActiveTab('results');
       setFitTrigger((n) => n + 1);
@@ -270,6 +485,11 @@ export function App() {
       if (result.unassigned.length > 0) {
         showToast(
           `ルート案を作成しました（未割当 ${result.unassigned.length}件あり・理由を確認してください）`,
+          'warn'
+        );
+      } else if ((result.avoidAssignedCount ?? 0) > 0) {
+        showToast(
+          `全${result.assignedCount}件割当（△回避希望での割当 ${result.avoidAssignedCount}件あり）`,
           'warn'
         );
       } else {
@@ -281,73 +501,114 @@ export function App() {
         'danger'
       );
     }
-  }, [appState.helpers, appState.visits, appState.settings, showToast]);
+  }, [appState.helpers.length, appState.selectedDate, appState.settings, dayHelpers, dayVisits, showToast]);
 
   const handleClickGenerateRoute = useCallback(() => {
-    if (appState.routeResult) {
+    if (routeResult) {
       setConfirmRequest({ kind: 'overwrite-route' });
     } else {
       executeRouteCalculation();
     }
-  }, [appState.routeResult, executeRouteCalculation]);
+  }, [routeResult, executeRouteCalculation]);
 
   // Execute confirmed dialog actions
   const handleConfirmAction = useCallback(() => {
     if (!confirmRequest) return;
     if (confirmRequest.kind === 'delete-helper') {
       const targetId = confirmRequest.helper.id;
-      setAppState((prev) => ({
-        ...prev,
-        helpers: prev.helpers.filter((h) => h.id !== targetId),
-        visits: prev.visits.map((v) => ({
-          ...v,
-          requiredHelperId: v.requiredHelperId === targetId ? null : v.requiredHelperId,
-          ngHelperIds: v.ngHelperIds.filter((id) => id !== targetId),
-        })),
-        routeResult: prev.routeResult
-          ? {
-              ...prev.routeResult,
-              routes: prev.routeResult.routes.filter((r) => r.helperId !== targetId),
-            }
-          : null,
-      }));
+      setAppState((prev) => {
+        const nextDays: AppState['days'] = {};
+        for (const [dateKey, day] of Object.entries(prev.days)) {
+          const nextShifts = { ...day.helperShifts };
+          delete nextShifts[targetId];
+          nextDays[dateKey] = {
+            ...day,
+            helperShifts: nextShifts,
+            routeResult: day.routeResult
+              ? {
+                  ...day.routeResult,
+                  routes: day.routeResult.routes.filter((r) => r.helperId !== targetId),
+                }
+              : null,
+          };
+        }
+        const nextClients = prev.clients.map((c) => {
+          const nextCompat = { ...c.compatibility };
+          delete nextCompat[targetId];
+          return {
+            ...c,
+            requiredHelperId: c.requiredHelperId === targetId ? null : c.requiredHelperId,
+            compatibility: nextCompat,
+          };
+        });
+        return {
+          ...prev,
+          helpers: prev.helpers.filter((h) => h.id !== targetId),
+          clients: nextClients,
+          days: nextDays,
+        };
+      });
       if (selectedHelperFilter === targetId) setSelectedHelperFilter(null);
       showToast(`「${confirmRequest.helper.name}」を削除しました`);
     } else if (confirmRequest.kind === 'delete-visit') {
       const targetId = confirmRequest.visit.id;
-      setAppState((prev) => ({
-        ...prev,
-        visits: prev.visits.filter((v) => v.id !== targetId),
-        routeResult: null,
-      }));
+      setAppState((prev) => {
+        const date = prev.selectedDate;
+        const day = getOrCreateDayPlan(prev.days, date);
+        return {
+          ...prev,
+          days: {
+            ...prev.days,
+            [date]: {
+              ...day,
+              visits: day.visits.filter((v) => v.id !== targetId),
+              routeResult: null,
+            },
+          },
+        };
+      });
       if (selectedVisitId === targetId) setSelectedVisitId(null);
-      showToast(`「${confirmRequest.visit.clientLabel}」を削除しました`);
+      showToast(`この日の「${confirmRequest.visit.clientLabel}」を削除しました`);
     } else if (confirmRequest.kind === 'overwrite-route') {
       setConfirmRequest(null);
       executeRouteCalculation();
       return;
     } else if (confirmRequest.kind === 'load-dummy') {
-      const dummy = createDummyData();
+      const dummy = createDummyV2Data(appState.selectedDate);
       setAppState((prev) => ({
         ...prev,
         helpers: dummy.helpers,
-        visits: dummy.visits,
-        routeResult: null,
+        clients: dummy.clients,
+        days: {
+          [prev.selectedDate]: dummy.dayPlan,
+        },
       }));
       setSelectedHelperFilter(null);
       setSelectedVisitId(null);
       setActiveTab('visits');
       setFitTrigger((n) => n + 1);
-      showToast('架空のダミーデータ（ヘルパー2名・利用者5件）を読み込みました', 'safe');
+      showToast(
+        `${formatJapaneseDate(
+          appState.selectedDate
+        )} に架空ダミーデータ（ヘルパー2名・利用者5件・4段階相性あり）を読み込みました`,
+        'safe'
+      );
     }
     setConfirmRequest(null);
-  }, [confirmRequest, executeRouteCalculation, selectedHelperFilter, selectedVisitId, showToast]);
+  }, [
+    appState.selectedDate,
+    confirmRequest,
+    executeRouteCalculation,
+    selectedHelperFilter,
+    selectedVisitId,
+    showToast,
+  ]);
 
   // Complete 2-step wipe
   const handleConfirmWipeAll = useCallback(() => {
     clearAllAppData();
     skipNextSaveRef.current = true;
-    setAppState(createEmptyState());
+    setAppState(createEmptyState(todayDate));
     setSelectedHelperFilter(null);
     setSelectedVisitId(null);
     setPinPickCtx(null);
@@ -356,7 +617,7 @@ export function App() {
     setActiveTab('helpers');
     setFitTrigger((n) => n + 1);
     showToast('このブラウザ内の全データを完全に消去しました', 'safe');
-  }, [showToast]);
+  }, [showToast, todayDate]);
 
   const handleEditVisitFromResult = useCallback((visitId: string) => {
     setActiveTab('visits');
@@ -367,8 +628,8 @@ export function App() {
   const consumeVisitPickedLoc = useCallback(() => setVisitPickedLoc(null), []);
   const consumeEditVisitRequest = useCallback(() => setEditVisitRequest(null), []);
 
-  const missingPinsCount = appState.visits.filter((v) => !v.location).length;
-  const unassignedCount = appState.routeResult?.unassigned.length ?? 0;
+  const missingPinsCount = dayVisits.filter((v) => !v.location).length;
+  const unassignedCount = routeResult?.unassigned.length ?? 0;
 
   return (
     <div className="app-shell">
@@ -379,9 +640,21 @@ export function App() {
         onRequestWipeAll={() => setWipeDialogOpen(true)}
       />
 
+      <WeekBar
+        selectedDate={appState.selectedDate}
+        todayDate={todayDate}
+        days={appState.days}
+        onSelectDate={handleSelectDate}
+      />
+
       {storageBanner && (
-        <div className="notice-banner notice-banner-warn" role="alert">
-          <span>{storageBanner}</span>
+        <div
+          className={`notice-banner ${
+            storageBanner.tone === 'info' ? 'notice-banner-info' : 'notice-banner-warn'
+          }`}
+          role="alert"
+        >
+          <span>{storageBanner.message}</span>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -396,9 +669,9 @@ export function App() {
       <main className="workspace">
         <div className="map-region">
           <MapPanel
-            helpers={appState.helpers}
-            visits={appState.visits}
-            routeResult={appState.routeResult}
+            helpers={dayHelpers}
+            visits={dayVisits}
+            routeResult={routeResult}
             activeTab={activeTab}
             selectedVisitId={selectedVisitId}
             selectedHelperFilter={selectedHelperFilter}
@@ -424,7 +697,7 @@ export function App() {
             >
               <IconUsers size={16} />
               <span>ヘルパー</span>
-              <span className="tab-count tabular">{appState.helpers.length}</span>
+              <span className="tab-count tabular">{dayHelpers.filter((h) => h.working !== false).length}</span>
             </button>
 
             <button
@@ -441,7 +714,7 @@ export function App() {
                 className={`tab-count tabular${missingPinsCount > 0 ? ' tab-count-warn' : ''}`}
                 title={missingPinsCount > 0 ? `位置未設定 ${missingPinsCount}件` : undefined}
               >
-                {appState.visits.length}
+                {dayVisits.length}
               </span>
             </button>
 
@@ -455,11 +728,19 @@ export function App() {
             >
               <IconRoute size={16} />
               <span>ルート結果</span>
-              {appState.routeResult && (
+              {routeResult && (
                 <span
-                  className={`tab-count tabular${unassignedCount > 0 ? ' tab-count-warn' : ''}`}
+                  className={`tab-count tabular${
+                    unassignedCount > 0 || (routeResult.avoidAssignedCount ?? 0) > 0
+                      ? ' tab-count-warn'
+                      : ''
+                  }`}
                 >
-                  {unassignedCount > 0 ? `未${unassignedCount}` : 'OK'}
+                  {unassignedCount > 0
+                    ? `未${unassignedCount}`
+                    : (routeResult.avoidAssignedCount ?? 0) > 0
+                    ? `△${routeResult.avoidAssignedCount}`
+                    : 'OK'}
                 </span>
               )}
             </button>
@@ -468,10 +749,13 @@ export function App() {
           <div className="panel-scroll">
             {activeTab === 'helpers' && (
               <HelperTab
-                helpers={appState.helpers}
+                selectedDate={appState.selectedDate}
+                helperMasters={appState.helpers}
+                dayHelpers={dayHelpers}
                 pendingPickedLoc={helperPickedLoc}
                 onConsumePickedLoc={consumeHelperPickedLoc}
                 onSaveHelper={handleSaveHelper}
+                onUpdateDailyShift={handleUpdateDailyShift}
                 onRequestDeleteHelper={handleRequestDeleteHelper}
                 onStartPinPick={handleStartHelperPinPick}
                 onRequestLoadDummy={() => setConfirmRequest({ kind: 'load-dummy' })}
@@ -480,8 +764,10 @@ export function App() {
 
             {activeTab === 'visits' && (
               <VisitTab
-                helpers={appState.helpers}
-                visits={appState.visits}
+                selectedDate={appState.selectedDate}
+                helperMasters={appState.helpers}
+                clients={appState.clients}
+                dayVisits={dayVisits}
                 editVisitRequest={editVisitRequest}
                 onConsumeEditVisitRequest={consumeEditVisitRequest}
                 pendingPickedLoc={visitPickedLoc}
@@ -490,15 +776,17 @@ export function App() {
                 onRequestDeleteVisit={handleRequestDeleteVisit}
                 onStartPinPick={handleStartVisitPinPick}
                 onOpenBulkImport={() => setBulkImportOpen(true)}
+                onOpenCopyDay={() => setCopyDayOpen(true)}
                 onSelectVisitOnMap={setSelectedVisitId}
               />
             )}
 
             {activeTab === 'results' && (
               <ResultTab
-                helpers={appState.helpers}
-                visits={appState.visits}
-                routeResult={appState.routeResult}
+                selectedDate={appState.selectedDate}
+                helpers={dayHelpers}
+                visits={dayVisits}
+                routeResult={routeResult}
                 selectedHelperFilter={selectedHelperFilter}
                 selectedVisitId={selectedVisitId}
                 onSelectHelperFilter={setSelectedHelperFilter}
@@ -518,7 +806,9 @@ export function App() {
             >
               <IconRoute size={18} />
               <span>
-                {appState.routeResult ? 'ルート案を再作成（上書き）' : 'ルートを自動作成'}
+                {routeResult
+                  ? `${formatJapaneseDate(appState.selectedDate)} のルートを再作成`
+                  : `${formatJapaneseDate(appState.selectedDate)} のルートを作成`}
               </span>
             </button>
           </div>
@@ -528,8 +818,18 @@ export function App() {
       {/* Modals */}
       <BulkImportModal
         open={bulkImportOpen}
+        targetDateLabel={formatJapaneseDate(appState.selectedDate)}
+        existingClients={appState.clients}
         onApproveImport={handleApproveBulkImport}
         onClose={() => setBulkImportOpen(false)}
+      />
+
+      <CopyDayModal
+        open={copyDayOpen}
+        selectedDate={appState.selectedDate}
+        days={appState.days}
+        onConfirmCopy={handleConfirmCopyDay}
+        onClose={() => setCopyDayOpen(false)}
       />
 
       <SettingsModal
@@ -542,7 +842,7 @@ export function App() {
       <WipeAllDataDialog
         open={wipeDialogOpen}
         helperCount={appState.helpers.length}
-        visitCount={appState.visits.length}
+        visitCount={totalScheduledVisitsAllDays}
         onConfirmWipe={handleConfirmWipeAll}
         onCancel={() => setWipeDialogOpen(false)}
       />
@@ -552,13 +852,13 @@ export function App() {
         title="ヘルパーを削除しますか？"
         description={
           confirmRequest?.kind === 'delete-helper'
-            ? `「${confirmRequest.helper.name}」を一覧から削除します。`
+            ? `「${confirmRequest.helper.name}」を全日付の共通一覧から削除します。`
             : ''
         }
         detailList={
           confirmRequest?.kind === 'delete-helper' && confirmRequest.refCount > 0
             ? [
-                `訪問予定 ${confirmRequest.refCount}件 の必須・NG担当設定からこのヘルパーが自動的に解除されます。`,
+                `利用者マスタ ${confirmRequest.refCount}件 の必須・相性設定からこのヘルパーが自動的に解除されます。`,
               ]
             : undefined
         }
@@ -570,13 +870,14 @@ export function App() {
 
       <ConfirmDialog
         open={confirmRequest?.kind === 'delete-visit'}
-        title="訪問予定を削除しますか？"
+        title="この日の訪問予定を削除しますか？"
         description={
           confirmRequest?.kind === 'delete-visit'
-            ? `「${confirmRequest.visit.clientLabel}」の訪問予定と手元メモを削除します。`
+            ? `${formatJapaneseDate(appState.selectedDate)} の「${confirmRequest.visit.clientLabel}」の訪問予定を削除します。`
             : ''
         }
-        confirmLabel="削除する"
+        detailList={['利用者の基本情報（地図ピン・メモ・相性設定）は共通マスタに残り、他の日で引き続き使えます。']}
+        confirmLabel="この日から削除する"
         tone="danger"
         onConfirm={handleConfirmAction}
         onCancel={() => setConfirmRequest(null)}
@@ -585,7 +886,9 @@ export function App() {
       <ConfirmDialog
         open={confirmRequest?.kind === 'overwrite-route'}
         title="ルート案を上書きしますか？"
-        description="すでに作成されているルート案を破棄し、現在のヘルパー・訪問予定・設定から新しくルート案を作成します。"
+        description={`${formatJapaneseDate(
+          appState.selectedDate
+        )} にすでに作成されているルート案を破棄し、現在の稼働シフト・訪問予定・相性設定から新しくルート案を作成します。`}
         confirmLabel="上書きして再作成"
         tone="warn"
         onConfirm={handleConfirmAction}
@@ -595,11 +898,15 @@ export function App() {
       <ConfirmDialog
         open={confirmRequest?.kind === 'load-dummy'}
         title="ダミーデータを読み込みますか？"
-        description="動作確認用の架空データ（ヘルパー2名・利用者5件）を読み込みます。"
+        description={`動作確認用の架空データ（ヘルパー2名・利用者5件・4段階相性サンプル）を ${formatJapaneseDate(
+          appState.selectedDate
+        )} に読み込みます。`}
         detailList={
-          appState.helpers.length > 0 || appState.visits.length > 0
+          appState.helpers.length > 0 ||
+          appState.clients.length > 0 ||
+          totalScheduledVisitsAllDays > 0
             ? [
-                `現在登録中のデータ（ヘルパー${appState.helpers.length}名・訪問予定${appState.visits.length}件）は置き換えられます。`,
+                `現在登録中の全データ（ヘルパー${appState.helpers.length}名・利用者${appState.clients.length}件・延べ訪問予定${totalScheduledVisitsAllDays}件）は置き換えられます。`,
                 '実データと混ざることを防ぐため、上書き前に必ずご確認ください。',
               ]
             : ['架空の拠点・訪問先のため、実在の個人情報は含まれていません。']
@@ -636,9 +943,12 @@ export function App() {
               </button>
             </div>
             <div className="modal-body">
-              <ul className="unassigned-reasons" style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <ul
+                className="unassigned-reasons"
+                style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: '8px' }}
+              >
                 <li>
-                  <strong>端末内保存のみ：</strong>ヘルパー名・利用者記号・メモ・地図ピン座標・計算結果はすべてお使いのブラウザ内のみに保存されます。
+                  <strong>端末内保存のみ：</strong>ヘルパー情報・利用者記号・メモ・相性設定・地図ピン座標・日付別シフト・計算結果はすべてお使いのブラウザ内のみに保存されます。
                 </li>
                 <li>
                   <strong>外部送信なし：</strong>サーバーや外部AIへのデータ送信、住所の自動検索通信、アクセス解析は一切行いません（セキュリティ設定により通信自体を遮断しています）。

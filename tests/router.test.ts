@@ -317,3 +317,149 @@ describe('computeRoutePlan', () => {
     expect(result.warnings.join(' ')).toContain('出発拠点ピンが未設定');
   });
 });
+
+describe('4-level compatibility and daily shifts', () => {
+  it('strictly excludes × NG from compatibility map and reports Japanese reason', () => {
+    const hA = makeHelper({ id: 'hA', name: 'ヘルパーA' });
+    const hB = makeHelper({ id: 'hB', name: 'ヘルパーB' });
+    const v = makeVisit({
+      id: 'v1',
+      clientLabel: '利用者1',
+      compatibility: { hA: 'ng', hB: 'ng' },
+    });
+
+    const result = computeRoutePlan([hA, hB], [v], DEFAULT_SETTINGS);
+    expect(result.assignedCount).toBe(0);
+    expect(result.unassigned).toHaveLength(1);
+    expect(result.unassigned[0].reasons.join(' ')).toContain('NG担当');
+  });
+
+  it('prefers ◎ (preferred) over ○ (normal) when travel difference is within 15 minutes', () => {
+    // hNormal is right next to visit (~0.1km), hPref is ~1.2km away (~8 min by bike < 15 min bonus)
+    const hNormal = makeHelper({
+      id: 'hNormal',
+      name: 'ヘルパー普通',
+      baseLocation: { lat: 35.705, lng: 139.582 },
+    });
+    const hPref = makeHelper({
+      id: 'hPref',
+      name: 'ヘルパー優先',
+      baseLocation: { lat: 35.716, lng: 139.582 },
+    });
+    const v = makeVisit({
+      id: 'v1',
+      clientLabel: '利用者◎',
+      location: { lat: 35.705, lng: 139.582 },
+      compatibility: { hPref: 'preferred' },
+    });
+
+    const result = computeRoutePlan([hNormal, hPref], [v], DEFAULT_SETTINGS);
+    expect(result.assignedCount).toBe(1);
+    expect(result.preferredAssignedCount).toBe(1);
+    const prefRoute = result.routes.find((r) => r.helperId === 'hPref')!;
+    expect(prefRoute.stops).toHaveLength(1);
+    expect(prefRoute.stops[0].compatibility).toBe('preferred');
+  });
+
+  it('yields ◎ (preferred) to ○ (normal) when ◎ causes excessive travel (> 15 min penalty)', () => {
+    // Walk 4km/h with 1.3 detour: ~2.0km straight => ~2.6km road => ~39 min!
+    const hNormal = makeHelper({
+      id: 'hNormal',
+      name: 'ヘルパー近場',
+      travelMode: 'walk',
+      baseLocation: { lat: 35.700, lng: 139.580 },
+    });
+    const hPref = makeHelper({
+      id: 'hPref',
+      name: 'ヘルパー遠方◎',
+      travelMode: 'walk',
+      baseLocation: { lat: 35.718, lng: 139.580 },
+    });
+    const v = makeVisit({
+      id: 'v1',
+      clientLabel: '利用者バランス',
+      location: { lat: 35.700, lng: 139.580 },
+      windowStart: '09:00',
+      windowEnd: '11:30',
+      durationMin: 45,
+      compatibility: { hPref: 'preferred' },
+    });
+
+    const result = computeRoutePlan([hNormal, hPref], [v], DEFAULT_SETTINGS);
+    expect(result.assignedCount).toBe(1);
+    const normalRoute = result.routes.find((r) => r.helperId === 'hNormal')!;
+    expect(normalRoute.stops).toHaveLength(1);
+    expect(normalRoute.stops[0].compatibility).toBe('normal');
+  });
+
+  it('strictly avoids △ (avoid) when another eligible helper can handle the visit', () => {
+    const hAvoid = makeHelper({
+      id: 'hAvoid',
+      name: 'ヘルパー△',
+      baseLocation: { lat: 35.705, lng: 139.582 },
+    });
+    const hOther = makeHelper({
+      id: 'hOther',
+      name: 'ヘルパー○',
+      baseLocation: { lat: 35.725, lng: 139.582 }, // much farther away, still feasible
+    });
+    const v = makeVisit({
+      id: 'v1',
+      clientLabel: '利用者△',
+      location: { lat: 35.705, lng: 139.582 },
+      windowStart: '09:00',
+      windowEnd: '12:00',
+      durationMin: 45,
+      compatibility: { hAvoid: 'avoid' },
+    });
+
+    const result = computeRoutePlan([hAvoid, hOther], [v], DEFAULT_SETTINGS);
+    expect(result.assignedCount).toBe(1);
+    expect(result.avoidAssignedCount).toBe(0);
+    const otherRoute = result.routes.find((r) => r.helperId === 'hOther')!;
+    expect(otherRoute.stops).toHaveLength(1);
+  });
+
+  it('falls back to △ (avoid) only when no other helper is available and attaches Japanese reason', () => {
+    const hAvoid = makeHelper({
+      id: 'hAvoid',
+      name: 'ヘルパーA',
+      working: true,
+    });
+    const hOff = makeHelper({
+      id: 'hOff',
+      name: 'ヘルパーB',
+      working: false,
+    });
+    const v = makeVisit({
+      id: 'v1',
+      clientLabel: '利用者Fallback',
+      compatibility: { hAvoid: 'avoid' },
+    });
+
+    const result = computeRoutePlan([hAvoid, hOff], [v], DEFAULT_SETTINGS);
+    expect(result.assignedCount).toBe(1);
+    expect(result.avoidAssignedCount).toBe(1);
+    const routeA = result.routes.find((r) => r.helperId === 'hAvoid')!;
+    expect(routeA.stops[0].compatibility).toBe('avoid');
+    expect(routeA.stops[0].compatibilityNote).toContain('ヘルパーB');
+    expect(routeA.stops[0].compatibilityNote).toContain('お休み');
+  });
+
+  it('excludes non-working helper and reports clear Japanese reason when required', () => {
+    const hOff = makeHelper({
+      id: 'hOff',
+      name: 'ヘルパー休み',
+      working: false,
+    });
+    const v = makeVisit({
+      id: 'v1',
+      clientLabel: '利用者必須',
+      requiredHelperId: 'hOff',
+    });
+
+    const result = computeRoutePlan([hOff], [v], DEFAULT_SETTINGS);
+    expect(result.assignedCount).toBe(0);
+    expect(result.unassigned[0].reasons.join(' ')).toContain('お休み');
+  });
+});

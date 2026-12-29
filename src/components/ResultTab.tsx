@@ -5,10 +5,12 @@ import {
   type RoutePlanResult,
   type Visit,
 } from '../types/domain';
+import { formatJapaneseDate } from '../lib/date';
 import { formatDuration, formatMinToTime } from '../lib/time';
 import { IconAlert, IconDemo, IconEdit, IconPin, IconRoute } from './Icons';
 
 interface ResultTabProps {
+  selectedDate: string;
   helpers: Helper[];
   visits: Visit[];
   routeResult: RoutePlanResult | null;
@@ -21,6 +23,7 @@ interface ResultTabProps {
 }
 
 export function ResultTab({
+  selectedDate,
   helpers,
   visits,
   routeResult,
@@ -33,6 +36,7 @@ export function ResultTab({
 }: ResultTabProps) {
   const helperMap = useMemo(() => new Map(helpers.map((h) => [h.id, h])), [helpers]);
   const visitMap = useMemo(() => new Map(visits.map((v) => [v.id, v])), [visits]);
+  const dateLabel = formatJapaneseDate(selectedDate);
 
   if (!routeResult) {
     return (
@@ -40,11 +44,11 @@ export function ResultTab({
         <span className="empty-icon">
           <IconRoute size={24} />
         </span>
-        <p className="empty-title">まだルート案が作成されていません</p>
+        <p className="empty-title">{dateLabel} のルート案はまだありません</p>
         <p className="empty-desc">
           {helpers.length === 0 || visits.length === 0
             ? '「ヘルパー」と「訪問先」を登録してから、下の「ルートを自動作成」ボタンを押してください。'
-            : `ヘルパー${helpers.length}名・訪問予定${visits.length}件から、移動時間の少ないルート案を作成できます。`}
+            : `ヘルパー${helpers.filter((h) => h.working !== false).length}名稼働・訪問予定${visits.length}件から、相性と移動時間を考慮したルート案を作成できます。`}
         </p>
         {helpers.length === 0 && visits.length === 0 && (
           <button type="button" className="btn btn-secondary" onClick={onRequestLoadDummy}>
@@ -60,10 +64,12 @@ export function ResultTab({
     (r) => !selectedHelperFilter || r.helperId === selectedHelperFilter
   );
 
+  const avoidCount = routeResult.avoidAssignedCount ?? 0;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
       <div className="section-header">
-        <h2 className="section-title">ルート計算結果</h2>
+        <h2 className="section-title">{dateLabel} のルート計算結果</h2>
         <span className="form-hint tabular">計算時刻：{routeResult.calculatedAt}</span>
       </div>
 
@@ -96,8 +102,27 @@ export function ResultTab({
         </div>
       </div>
 
+      {avoidCount > 0 && (
+        <div
+          className="notice-banner notice-banner-warn"
+          style={{ margin: 0 }}
+          role="status"
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <IconAlert size={15} />
+            <span>
+              相性「<strong>△ できれば避ける</strong>」での割り当てが{' '}
+              <strong>{avoidCount}件</strong> あります（各枠に理由を表示しています）。
+            </span>
+          </span>
+        </div>
+      )}
+
       {routeResult.warnings.length > 0 && (
-        <div className="notice-banner notice-banner-warn" style={{ margin: 0, flexDirection: 'column', gap: '4px' }}>
+        <div
+          className="notice-banner notice-banner-warn"
+          style={{ margin: 0, flexDirection: 'column', gap: '4px' }}
+        >
           <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
             <IconAlert size={15} />
             <span>確認事項</span>
@@ -118,7 +143,15 @@ export function ResultTab({
           </h3>
           {routeResult.unassigned.map((item) => (
             <div key={item.visitId} className="unassigned-item">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  flexWrap: 'wrap',
+                }}
+              >
                 <strong>{item.clientLabel}</strong>
                 <button
                   type="button"
@@ -178,6 +211,9 @@ export function ResultTab({
                 <span className="badge badge-neutral">
                   {TRAVEL_MODE_LABELS[helper.travelMode]}
                 </span>
+                {helper.working === false && (
+                  <span className="badge badge-neutral">休み</span>
+                )}
               </div>
               <div className="entity-meta tabular" style={{ fontSize: '0.8rem' }}>
                 <span>{route.stops.length}件</span>
@@ -189,7 +225,9 @@ export function ResultTab({
             <div className="route-timeline">
               {route.stops.length === 0 ? (
                 <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-                  割り当てられた訪問予定はありません。
+                  {helper.working === false
+                    ? 'この日はお休み（非稼働）に設定されています。'
+                    : '割り当てられた訪問予定はありません。'}
                 </p>
               ) : (
                 route.stops.map((stop) => {
@@ -198,17 +236,22 @@ export function ResultTab({
                   const isSelected = selectedVisitId === visit.id;
 
                   return (
-                    <div key={stop.visitId} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <div
+                      key={stop.visitId}
+                      style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
+                    >
                       <div className="timeline-leg tabular">
                         {stop.fromBase ? (
                           <span>
-                            出発拠点（{formatMinToTime(stop.departPrevMin)}頃）から移動：約{stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(2)}km）
+                            出発拠点（{formatMinToTime(stop.departPrevMin)}頃）から移動：約
+                            {stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(2)}km）
                           </span>
                         ) : stop.order === 1 ? (
                           <span>拠点ピン未設定のため移動0分で開始</span>
                         ) : (
                           <span>
-                            移動（{formatMinToTime(stop.departPrevMin)}発）：約{stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(2)}km）
+                            移動（{formatMinToTime(stop.departPrevMin)}発）：約
+                            {stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(2)}km）
                           </span>
                         )}
                         {stop.waitMin > 0 && (
@@ -217,7 +260,9 @@ export function ResultTab({
                       </div>
 
                       <div
-                        className={`timeline-stop${isSelected ? ' selected' : ''}`}
+                        className={`timeline-stop${isSelected ? ' selected' : ''}${
+                          stop.compatibility === 'avoid' ? ' timeline-stop-avoid' : ''
+                        }`}
                         onClick={() => onSelectVisit(visit.id)}
                         role="button"
                         tabIndex={0}
@@ -241,13 +286,34 @@ export function ResultTab({
                               {visit.durationMin}分 / 希望 {visit.windowStart}〜{visit.windowEnd}
                             </span>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                            <span className="stop-name">{visit.clientLabel}</span>
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: '8px',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                              <span className="stop-name">{visit.clientLabel}</span>
+                              {stop.compatibility === 'preferred' && (
+                                <span className="badge badge-safe">◎ 優先</span>
+                              )}
+                              {stop.compatibility === 'avoid' && (
+                                <span className="badge badge-warn">△ 回避希望</span>
+                              )}
+                            </div>
                             <span className="badge badge-primary" style={{ fontSize: '0.72rem' }}>
                               <IconPin size={11} />
                               <span>地図で見る</span>
                             </span>
                           </div>
+                          {stop.compatibility === 'avoid' && stop.compatibilityNote && (
+                            <div className="stop-avoid-reason">
+                              {stop.compatibilityNote}
+                            </div>
+                          )}
                           {visit.memo && <span className="stop-memo">{visit.memo}</span>}
                         </div>
                       </div>
