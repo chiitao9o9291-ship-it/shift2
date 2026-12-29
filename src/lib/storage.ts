@@ -11,6 +11,10 @@ import {
   type HelperMaster,
   type LatLng,
   type RoutePlanResult,
+  type RouteStop,
+  type StopWarning,
+  type StopWarningKind,
+  type StopWarningSeverity,
   type TimeSlot,
   type TravelMode,
   type TravelSettings,
@@ -196,13 +200,82 @@ function sanitizeClientMaster(
   };
 }
 
+const VALID_STOP_WARNING_KINDS = new Set<StopWarningKind>([
+  'time-overlap',
+  'insufficient-travel',
+  'break-overlap',
+  'outside-shift',
+  'window-overrun',
+  'compatibility-ng',
+  'compatibility-avoid',
+  'required-helper-mismatch',
+  'helper-off',
+  'missing-pin',
+]);
+
+function isStopWarningSeverity(val: unknown): val is StopWarningSeverity {
+  return val === 'error' || val === 'warn';
+}
+
+function sanitizeManualWarnings(raw: unknown): StopWarning[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned: StopWarning[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const w = item as Record<string, unknown>;
+    if (
+      typeof w.kind === 'string' &&
+      VALID_STOP_WARNING_KINDS.has(w.kind as StopWarningKind) &&
+      isStopWarningSeverity(w.severity) &&
+      typeof w.message === 'string'
+    ) {
+      cleaned.push({
+        kind: w.kind as StopWarningKind,
+        severity: w.severity,
+        message: w.message,
+      });
+    }
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function sanitizeRouteResult(raw: unknown): RoutePlanResult | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   if (!Array.isArray(obj.routes) || !Array.isArray(obj.unassigned)) return null;
+
+  const routes: RoutePlanResult['routes'] = [];
+  for (const rawRoute of obj.routes) {
+    if (!rawRoute || typeof rawRoute !== 'object') continue;
+    const r = rawRoute as Record<string, unknown>;
+    if (typeof r.helperId !== 'string' || !Array.isArray(r.stops)) continue;
+    const stops: RouteStop[] = [];
+    for (const rawStop of r.stops) {
+      if (!rawStop || typeof rawStop !== 'object') continue;
+      const s = rawStop as Record<string, unknown>;
+      if (typeof s.visitId !== 'string') continue;
+      const manualWarnings = sanitizeManualWarnings(s.manualWarnings);
+      const stopCopy: RouteStop = { ...(s as unknown as RouteStop) };
+      if (manualWarnings) {
+        stopCopy.manualWarnings = manualWarnings;
+      } else {
+        delete stopCopy.manualWarnings;
+      }
+      stops.push(stopCopy);
+    }
+    routes.push({
+      helperId: r.helperId,
+      stops,
+      totalTravelMin: typeof r.totalTravelMin === 'number' ? r.totalTravelMin : 0,
+      totalDistanceKm: typeof r.totalDistanceKm === 'number' ? r.totalDistanceKm : 0,
+      totalCareMin: typeof r.totalCareMin === 'number' ? r.totalCareMin : 0,
+      totalWaitMin: typeof r.totalWaitMin === 'number' ? r.totalWaitMin : 0,
+    });
+  }
+
   return {
     calculatedAt: typeof obj.calculatedAt === 'string' ? obj.calculatedAt : '',
-    routes: obj.routes as RoutePlanResult['routes'],
+    routes,
     unassigned: obj.unassigned as RoutePlanResult['unassigned'],
     warnings: Array.isArray(obj.warnings)
       ? obj.warnings.filter((w): w is string => typeof w === 'string')
@@ -215,6 +288,11 @@ function sanitizeRouteResult(raw: unknown): RoutePlanResult | null {
       typeof obj.avoidAssignedCount === 'number' ? obj.avoidAssignedCount : undefined,
     preferredAssignedCount:
       typeof obj.preferredAssignedCount === 'number' ? obj.preferredAssignedCount : undefined,
+    manuallyEdited: typeof obj.manuallyEdited === 'boolean' ? obj.manuallyEdited : undefined,
+    manualEditCount: typeof obj.manualEditCount === 'number' ? obj.manualEditCount : undefined,
+    lastManualEditAt: typeof obj.lastManualEditAt === 'string' ? obj.lastManualEditAt : undefined,
+    warningStopCount: typeof obj.warningStopCount === 'number' ? obj.warningStopCount : undefined,
+    errorStopCount: typeof obj.errorStopCount === 'number' ? obj.errorStopCount : undefined,
   };
 }
 

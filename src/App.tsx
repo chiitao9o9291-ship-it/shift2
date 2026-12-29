@@ -9,6 +9,7 @@ import type {
   HelperMaster,
   LatLng,
   PinPickTarget,
+  RoutePlanResult,
   TravelSettings,
   Visit,
 } from './types/domain';
@@ -26,6 +27,11 @@ import {
   saveAppState,
 } from './lib/storage';
 import { computeRoutePlan } from './lib/router';
+import {
+  assignUnassignedVisit,
+  moveStopToHelper,
+  unassignStop,
+} from './lib/manualRoute';
 import { createDummyV3Data } from './lib/dummyData';
 import { Header } from './components/Header';
 import { WeekBar } from './components/WeekBar';
@@ -125,6 +131,7 @@ export function App() {
   const [privacyInfoOpen, setPrivacyInfoOpen] = useState(false);
   const [wipeDialogOpen, setWipeDialogOpen] = useState(false);
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest>(null);
+  const [undoStackByDate, setUndoStackByDate] = useState<Record<string, RoutePlanResult[]>>({});
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(false);
@@ -400,7 +407,14 @@ export function App() {
   // Copy another day
   const handleConfirmCopyDay = useCallback(
     (sourceDate: string, includeShifts: boolean) => {
+      const targetDate = appState.selectedDate;
       setAppState((prev) => copyDayPlan(prev, sourceDate, prev.selectedDate, includeShifts));
+      setUndoStackByDate((prev) => {
+        if (!prev[targetDate]) return prev;
+        const next = { ...prev };
+        delete next[targetDate];
+        return next;
+      });
       setSelectedVisitId(null);
       setSelectedHelperFilter(null);
       setFitTrigger((n) => n + 1);
@@ -418,6 +432,7 @@ export function App() {
   const handleRestoreBackup = useCallback(
     (restored: AppState) => {
       setAppState(restored);
+      setUndoStackByDate({});
       setSelectedHelperFilter(null);
       setSelectedVisitId(null);
       setActiveTab('helpers');
@@ -543,6 +558,7 @@ export function App() {
       }
 
       const result = computeRoutePlan(dayHelpers, dayVisits, appState.settings);
+      const calcDate = appState.selectedDate;
       setAppState((prev) => {
         const date = prev.selectedDate;
         const day = getOrCreateDayPlan(prev.days, date);
@@ -556,6 +572,12 @@ export function App() {
             },
           },
         };
+      });
+      setUndoStackByDate((prev) => {
+        if (!prev[calcDate]) return prev;
+        const next = { ...prev };
+        delete next[calcDate];
+        return next;
       });
       setSelectedHelperFilter(null);
       setActiveTab('results');
@@ -596,6 +618,113 @@ export function App() {
       executeRouteCalculation();
     }
   }, [routeResult, executeRouteCalculation]);
+
+  // Manual route fine-tuning with 1-step Undo history (max 20 snapshots per date)
+  const applyManualRouteUpdate = useCallback(
+    (nextResult: RoutePlanResult, successToast: string) => {
+      if (!routeResult) return;
+      const date = appState.selectedDate;
+      setUndoStackByDate((prev) => ({
+        ...prev,
+        [date]: [...(prev[date] ?? []), routeResult].slice(-20),
+      }));
+      setAppState((prev) => {
+        const day = getOrCreateDayPlan(prev.days, date);
+        return {
+          ...prev,
+          days: {
+            ...prev.days,
+            [date]: {
+              ...day,
+              routeResult: nextResult,
+            },
+          },
+        };
+      });
+      setFitTrigger((n) => n + 1);
+      const errCount = nextResult.errorStopCount ?? 0;
+      const warnCount = nextResult.warningStopCount ?? 0;
+      if (errCount > 0) {
+        showToast(`${successToast}（警告 ${errCount}件あり・確認してください）`, 'warn');
+      } else if (warnCount > 0) {
+        showToast(`${successToast}（注意 ${warnCount}件あり）`, 'warn');
+      } else {
+        showToast(successToast, 'safe');
+      }
+    },
+    [appState.selectedDate, routeResult, showToast]
+  );
+
+  const handleManualMoveStop = useCallback(
+    (visitId: string, targetHelperId: string, targetIndex: number) => {
+      if (!routeResult) return;
+      const next = moveStopToHelper(
+        routeResult,
+        visitId,
+        targetHelperId,
+        targetIndex,
+        dayHelpers,
+        dayVisits,
+        appState.settings
+      );
+      setSelectedVisitId(visitId);
+      applyManualRouteUpdate(next, '変更を反映しました');
+    },
+    [appState.settings, applyManualRouteUpdate, dayHelpers, dayVisits, routeResult]
+  );
+
+  const handleManualUnassignStop = useCallback(
+    (visitId: string) => {
+      if (!routeResult) return;
+      const next = unassignStop(routeResult, visitId, dayHelpers, dayVisits, appState.settings);
+      applyManualRouteUpdate(next, '未割当へ戻しました');
+    },
+    [appState.settings, applyManualRouteUpdate, dayHelpers, dayVisits, routeResult]
+  );
+
+  const handleManualAssignVisit = useCallback(
+    (visitId: string, targetHelperId: string, targetIndex: number) => {
+      if (!routeResult) return;
+      const next = assignUnassignedVisit(
+        routeResult,
+        visitId,
+        targetHelperId,
+        targetIndex,
+        dayHelpers,
+        dayVisits,
+        appState.settings
+      );
+      setSelectedVisitId(visitId);
+      applyManualRouteUpdate(next, '手動で割り当てました');
+    },
+    [appState.settings, applyManualRouteUpdate, dayHelpers, dayVisits, routeResult]
+  );
+
+  const handleUndoManualEdit = useCallback(() => {
+    const date = appState.selectedDate;
+    const stack = undoStackByDate[date] ?? [];
+    if (stack.length === 0) return;
+    const previous = stack[stack.length - 1];
+    setUndoStackByDate((prev) => ({
+      ...prev,
+      [date]: (prev[date] ?? []).slice(0, -1),
+    }));
+    setAppState((prev) => {
+      const day = getOrCreateDayPlan(prev.days, date);
+      return {
+        ...prev,
+        days: {
+          ...prev.days,
+          [date]: {
+            ...day,
+            routeResult: previous,
+          },
+        },
+      };
+    });
+    setFitTrigger((n) => n + 1);
+    showToast('直前の手動操作を元に戻しました', 'safe');
+  }, [appState.selectedDate, showToast, undoStackByDate]);
 
   // Execute confirmed dialog actions
   const handleConfirmAction = useCallback(() => {
@@ -651,10 +780,12 @@ export function App() {
           days: nextDays,
         };
       });
+      setUndoStackByDate({});
       if (selectedHelperFilter === targetId) setSelectedHelperFilter(null);
       showToast(`「${confirmRequest.helper.name}」を削除しました`);
     } else if (confirmRequest.kind === 'delete-visit') {
       const targetId = confirmRequest.visit.id;
+      const targetDate = appState.selectedDate;
       setAppState((prev) => {
         const date = prev.selectedDate;
         const day = getOrCreateDayPlan(prev.days, date);
@@ -669,6 +800,12 @@ export function App() {
             },
           },
         };
+      });
+      setUndoStackByDate((prev) => {
+        if (!prev[targetDate]) return prev;
+        const next = { ...prev };
+        delete next[targetDate];
+        return next;
       });
       if (selectedVisitId === targetId) setSelectedVisitId(null);
       showToast(`この日の「${confirmRequest.visit.clientLabel}」を削除しました`);
@@ -687,6 +824,7 @@ export function App() {
           [prev.selectedDate]: dummy.dayPlan,
         },
       }));
+      setUndoStackByDate({});
       setSelectedHelperFilter(null);
       setSelectedVisitId(null);
       setActiveTab('helpers');
@@ -713,6 +851,7 @@ export function App() {
     clearAllAppData();
     skipNextSaveRef.current = true;
     setAppState(createEmptyState(todayDate));
+    setUndoStackByDate({});
     setSelectedHelperFilter(null);
     setSelectedVisitId(null);
     setPinPickCtx(null);
@@ -844,12 +983,16 @@ export function App() {
               {routeResult && (
                 <span
                   className={`tab-count tabular${
-                    unassignedCount > 0 || (routeResult.avoidAssignedCount ?? 0) > 0
+                    (routeResult.errorStopCount ?? 0) > 0 ||
+                    unassignedCount > 0 ||
+                    (routeResult.avoidAssignedCount ?? 0) > 0
                       ? ' tab-count-warn'
                       : ''
                   }`}
                 >
-                  {unassignedCount > 0
+                  {(routeResult.errorStopCount ?? 0) > 0
+                    ? `⚠${routeResult.errorStopCount}`
+                    : unassignedCount > 0
                     ? `未${unassignedCount}`
                     : (routeResult.avoidAssignedCount ?? 0) > 0
                     ? `△${routeResult.avoidAssignedCount}`
@@ -917,12 +1060,18 @@ export function App() {
                 helpers={dayHelpers}
                 visits={dayVisits}
                 routeResult={routeResult}
+                settings={appState.settings}
+                canUndo={(undoStackByDate[appState.selectedDate]?.length ?? 0) > 0}
                 selectedHelperFilter={selectedHelperFilter}
                 selectedVisitId={selectedVisitId}
                 onSelectHelperFilter={setSelectedHelperFilter}
                 onSelectVisit={handleSelectVisit}
                 onEditVisit={handleEditVisitFromResult}
                 onRequestLoadDummy={() => setConfirmRequest({ kind: 'load-dummy' })}
+                onManualMove={handleManualMoveStop}
+                onManualUnassign={handleManualUnassignStop}
+                onManualAssign={handleManualAssignVisit}
+                onUndoManualEdit={handleUndoManualEdit}
               />
             )}
           </div>
@@ -1069,10 +1218,30 @@ export function App() {
 
       <ConfirmDialog
         open={confirmRequest?.kind === 'overwrite-route'}
-        title="ルート案を上書きしますか？"
-        description={`${formatJapaneseDate(
-          appState.selectedDate
-        )} にすでに作成されているルート案を破棄し、現在の稼働シフト・訪問予定・相性設定から新しくルート案を作成します。`}
+        title={
+          routeResult?.manuallyEdited
+            ? '手動での調整内容が上書きされます'
+            : 'ルート案を上書きしますか？'
+        }
+        description={
+          routeResult?.manuallyEdited
+            ? `${formatJapaneseDate(
+                appState.selectedDate
+              )} は手動で微調整されています。ルートを再作成すると、手動での調整内容が上書きされます。`
+            : `${formatJapaneseDate(
+                appState.selectedDate
+              )} にすでに作成されているルート案を破棄し、現在の稼働シフト・訪問予定・相性設定から新しくルート案を作成します。`
+        }
+        detailList={
+          routeResult?.manuallyEdited
+            ? [
+                `手動調整回数：${routeResult.manualEditCount ?? 1}回${
+                  routeResult.lastManualEditAt ? `（最終調整：${routeResult.lastManualEditAt}）` : ''
+                }`,
+                '再作成を実行すると、「1手戻す」の履歴もクリアされます。',
+              ]
+            : undefined
+        }
         confirmLabel="上書きして再作成"
         tone="warn"
         onConfirm={handleConfirmAction}

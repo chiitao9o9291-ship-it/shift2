@@ -1,25 +1,49 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   TRAVEL_MODE_LABELS,
   type Helper,
+  type ResultViewMode,
   type RoutePlanResult,
+  type TravelSettings,
   type Visit,
 } from '../types/domain';
 import { formatJapaneseDate } from '../lib/date';
+import { STOP_WARNING_BADGE_LABELS } from '../lib/manualRoute';
 import { formatDuration, formatMinToTime } from '../lib/time';
-import { IconAlert, IconDemo, IconEdit, IconPin, IconRoute } from './Icons';
+import {
+  IconAlert,
+  IconCopy,
+  IconDemo,
+  IconEdit,
+  IconList,
+  IconPin,
+  IconRoute,
+  IconSliders,
+  IconTimeline,
+  IconUndo,
+} from './Icons';
+import { WorkloadBalancePanel } from './WorkloadBalancePanel';
+import { RouteTimelineView } from './RouteTimelineView';
+import { ManualAdjustModal, type ManualAdjustTarget } from './ManualAdjustModal';
+import { LineCopyModal } from './LineCopyModal';
 
 interface ResultTabProps {
   selectedDate: string;
   helpers: Helper[];
   visits: Visit[];
   routeResult: RoutePlanResult | null;
+  settings: TravelSettings;
+  canUndo: boolean;
   selectedHelperFilter: string | null;
   selectedVisitId: string | null;
   onSelectHelperFilter: (helperId: string | null) => void;
   onSelectVisit: (visitId: string, jumpToMap?: boolean) => void;
   onEditVisit: (visitId: string) => void;
   onRequestLoadDummy: () => void;
+  onManualMove: (visitId: string, targetHelperId: string, targetIndex: number) => void;
+  onManualUnassign: (visitId: string) => void;
+  onManualAssign: (visitId: string, targetHelperId: string, targetIndex: number) => void;
+  onUndoManualEdit: () => void;
 }
 
 export function ResultTab({
@@ -27,13 +51,24 @@ export function ResultTab({
   helpers,
   visits,
   routeResult,
+  settings,
+  canUndo,
   selectedHelperFilter,
   selectedVisitId,
   onSelectHelperFilter,
   onSelectVisit,
   onEditVisit,
   onRequestLoadDummy,
+  onManualMove,
+  onManualUnassign,
+  onManualAssign,
+  onUndoManualEdit,
 }: ResultTabProps) {
+  const [viewMode, setViewMode] = useState<ResultViewMode>('list');
+  const [adjustTarget, setAdjustTarget] = useState<ManualAdjustTarget>(null);
+  const [lineCopyOpen, setLineCopyOpen] = useState(false);
+  const [lineCopyHelperId, setLineCopyHelperId] = useState<string | null>(null);
+
   const helperMap = useMemo(() => new Map(helpers.map((h) => [h.id, h])), [helpers]);
   const visitMap = useMemo(() => new Map(visits.map((v) => [v.id, v])), [visits]);
   const dateLabel = formatJapaneseDate(selectedDate);
@@ -65,15 +100,80 @@ export function ResultTab({
   );
 
   const avoidCount = routeResult.avoidAssignedCount ?? 0;
+  const errorStopCount = routeResult.errorStopCount ?? 0;
+  const warningStopCount = routeResult.warningStopCount ?? 0;
+
+  const openLineCopy = (helperId: string | null) => {
+    setLineCopyHelperId(helperId);
+    setLineCopyOpen(true);
+  };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+    <div className="result-tab-wrap">
       <div className="section-header compact-section-header">
-        <h2 className="section-title">
-          ルート結果
-          <span className="section-date-sub">（{dateLabel}）</span>
-        </h2>
-        <span className="form-hint tabular">計算：{routeResult.calculatedAt}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
+          <h2 className="section-title">
+            ルート結果
+            <span className="section-date-sub">（{dateLabel}）</span>
+          </h2>
+          {routeResult.manuallyEdited && (
+            <span className="badge badge-primary compact-badge">手動調整済</span>
+          )}
+        </div>
+        <span className="form-hint tabular" style={{ flexShrink: 0 }}>
+          {routeResult.manuallyEdited && routeResult.lastManualEditAt
+            ? `調整：${routeResult.lastManualEditAt}`
+            : `計算：${routeResult.calculatedAt}`}
+        </span>
+      </div>
+
+      {/* View Switch & Quick Actions Toolbar */}
+      <div className="result-toolbar">
+        <div className="result-view-switch" role="group" aria-label="表示切替">
+          <button
+            id="btn-view-list"
+            type="button"
+            className={`view-switch-btn${viewMode === 'list' ? ' active' : ''}`}
+            aria-pressed={viewMode === 'list'}
+            onClick={() => setViewMode('list')}
+          >
+            <IconList size={14} />
+            <span>リスト表示</span>
+          </button>
+          <button
+            id="btn-view-timeline"
+            type="button"
+            className={`view-switch-btn${viewMode === 'timeline' ? ' active' : ''}`}
+            aria-pressed={viewMode === 'timeline'}
+            onClick={() => setViewMode('timeline')}
+          >
+            <IconTimeline size={14} />
+            <span>タイムライン</span>
+          </button>
+        </div>
+
+        <div className="result-toolbar-actions">
+          <button
+            id="btn-undo-manual-edit"
+            type="button"
+            className="btn btn-secondary btn-sm compact-action-btn"
+            disabled={!canUndo}
+            onClick={onUndoManualEdit}
+            title={canUndo ? '直前の手動操作を元に戻します' : '戻せる手動操作はありません'}
+          >
+            <IconUndo size={14} />
+            <span>1手戻す</span>
+          </button>
+          <button
+            id="btn-open-line-copy"
+            type="button"
+            className="btn btn-secondary btn-sm compact-action-btn"
+            onClick={() => openLineCopy(selectedHelperFilter)}
+          >
+            <IconCopy size={14} />
+            <span>LINEコピー</span>
+          </button>
+        </div>
       </div>
 
       <div className="summary-grid">
@@ -81,7 +181,9 @@ export function ResultTab({
           <span className="summary-label">割当済</span>
           <span
             className={`summary-value tabular${
-              routeResult.unassigned.length === 0 ? ' summary-value-safe' : ''
+              routeResult.unassigned.length === 0 && errorStopCount === 0
+                ? ' summary-value-safe'
+                : ''
             }`}
           >
             {routeResult.assignedCount} / {routeResult.totalVisits}件
@@ -105,7 +207,33 @@ export function ResultTab({
         </div>
       </div>
 
-      {avoidCount > 0 && (
+      {(errorStopCount > 0 || warningStopCount > 0) && (
+        <div
+          className={`notice-banner ${
+            errorStopCount > 0 ? 'notice-banner-danger' : 'notice-banner-warn'
+          }`}
+          style={{ margin: 0 }}
+          role="status"
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <IconAlert size={15} />
+            <span>
+              {errorStopCount > 0 ? (
+                <>
+                  手動調整により確認が必要な警告（重複・休憩かぶり・移動不足・×NG等）が{' '}
+                  <strong>{errorStopCount}件</strong> あります（各枠をタップして調整できます）。
+                </>
+              ) : (
+                <>
+                  注意が必要な訪問予定が <strong>{warningStopCount}件</strong> あります。
+                </>
+              )}
+            </span>
+          </span>
+        </div>
+      )}
+
+      {avoidCount > 0 && errorStopCount === 0 && (
         <div className="notice-banner notice-banner-warn" style={{ margin: 0 }} role="status">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
             <IconAlert size={15} />
@@ -134,6 +262,10 @@ export function ResultTab({
         </div>
       )}
 
+      {/* Workload Balance Summary */}
+      <WorkloadBalancePanel helpers={helpers} routeResult={routeResult} />
+
+      {/* Unassigned Visits Box */}
       {routeResult.unassigned.length > 0 && (
         <section className="unassigned-card" aria-label="割り当てできなかった訪問先">
           <h3 className="unassigned-title">
@@ -142,24 +274,28 @@ export function ResultTab({
           </h3>
           {routeResult.unassigned.map((item) => (
             <div key={item.visitId} className="unassigned-item">
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '8px',
-                  flexWrap: 'wrap',
-                }}
-              >
+              <div className="unassigned-item-head">
                 <strong>{item.clientLabel}</strong>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => onEditVisit(item.visitId)}
-                >
-                  <IconEdit size={13} />
-                  <span>編集・ピン設定</span>
-                </button>
+                <div className="unassigned-item-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm compact-action-btn"
+                    onClick={() =>
+                      setAdjustTarget({ kind: 'unassigned', visitId: item.visitId })
+                    }
+                  >
+                    <IconSliders size={13} />
+                    <span>手動で割り当てる</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm compact-action-btn"
+                    onClick={() => onEditVisit(item.visitId)}
+                  >
+                    <IconEdit size={13} />
+                    <span>編集・ピン設定</span>
+                  </button>
+                </div>
               </div>
               <ul className="unassigned-reasons">
                 {item.reasons.map((r, idx) => (
@@ -172,6 +308,7 @@ export function ResultTab({
         </section>
       )}
 
+      {/* Helper filter chips */}
       {helpers.length > 1 && (
         <div className="preset-row" role="group" aria-label="ヘルパーで絞り込み">
           <button
@@ -197,154 +334,263 @@ export function ResultTab({
         </div>
       )}
 
-      {visibleRoutes.map((route) => {
-        const helper = helperMap.get(route.helperId);
-        if (!helper) return null;
+      {/* Main Content: List View vs Timeline View */}
+      {viewMode === 'timeline' ? (
+        <RouteTimelineView
+          helpers={helpers}
+          visits={visits}
+          routeResult={routeResult}
+          selectedHelperFilter={selectedHelperFilter}
+          selectedVisitId={selectedVisitId}
+          onOpenAdjustStop={(helperId, visitId, stopIndex) => {
+            onSelectVisit(visitId, false);
+            setAdjustTarget({ kind: 'assigned', helperId, visitId, stopIndex });
+          }}
+        />
+      ) : (
+        visibleRoutes.map((route) => {
+          const helper = helperMap.get(route.helperId);
+          if (!helper) return null;
 
-        return (
-          <article key={route.helperId} className="route-card">
-            <div className="route-card-head">
-              <div className="entity-title-row">
-                <span className="color-dot" style={{ background: helper.color }} />
-                <span className="entity-name">{helper.name}</span>
-                <span className="badge badge-neutral compact-badge">
-                  {TRAVEL_MODE_LABELS[helper.travelMode]}
-                </span>
-                {helper.working === false && (
-                  <span className="badge badge-neutral compact-badge">休み</span>
-                )}
+          return (
+            <article key={route.helperId} className="route-card">
+              <div className="route-card-head">
+                <div className="entity-title-row">
+                  <span className="color-dot" style={{ background: helper.color }} />
+                  <span className="entity-name">{helper.name}</span>
+                  <span className="badge badge-neutral compact-badge">
+                    {TRAVEL_MODE_LABELS[helper.travelMode]}
+                  </span>
+                  {helper.working === false && (
+                    <span className="badge badge-neutral compact-badge">休み</span>
+                  )}
+                </div>
+                <div className="route-card-head-right">
+                  <div className="entity-meta tabular" style={{ fontSize: '0.78rem' }}>
+                    <span>{route.stops.length}件</span>
+                    <span>移動 約{route.totalTravelMin}分</span>
+                    <span>約{route.totalDistanceKm.toFixed(1)}km</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm compact-icon-btn"
+                    onClick={() => openLineCopy(helper.id)}
+                    aria-label={`${helper.name}の予定をLINEコピー`}
+                  >
+                    <IconCopy size={12} />
+                    <span>LINE</span>
+                  </button>
+                </div>
               </div>
-              <div className="entity-meta tabular" style={{ fontSize: '0.78rem' }}>
-                <span>{route.stops.length}件</span>
-                <span>移動 約{route.totalTravelMin}分</span>
-                <span>約{route.totalDistanceKm.toFixed(1)}km</span>
-              </div>
-            </div>
 
-            <div className="route-timeline">
-              {route.stops.length === 0 ? (
-                <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-                  {helper.working === false
-                    ? 'この日はお休み（非稼働）に設定されています。'
-                    : '割り当てられた訪問予定はありません。'}
-                </p>
-              ) : (
-                route.stops.map((stop) => {
-                  const visit = visitMap.get(stop.visitId);
-                  if (!visit) return null;
-                  const isSelected = selectedVisitId === visit.id;
+              <div className="route-timeline">
+                {route.stops.length === 0 ? (
+                  <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                    {helper.working === false
+                      ? 'この日はお休み（非稼働）に設定されています。'
+                      : '割り当てられた訪問予定はありません。'}
+                  </p>
+                ) : (
+                  route.stops.map((stop, stopIndex) => {
+                    const visit = visitMap.get(stop.visitId);
+                    if (!visit) return null;
+                    const isSelected = selectedVisitId === visit.id;
+                    const manualWarnings = stop.manualWarnings ?? [];
+                    const hasError = manualWarnings.some((w) => w.severity === 'error');
+                    const hasManualWarn = !hasError && manualWarnings.length > 0;
 
-                  return (
-                    <div
-                      key={stop.visitId}
-                      style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
-                    >
-                      {stop.afterBreak &&
-                        stop.breakStartMin !== undefined &&
-                        stop.breakEndMin !== undefined && (
-                          <div className="break-divider tabular">
-                            <span>
-                              休憩・中抜け（{formatMinToTime(stop.breakStartMin)}〜
-                              {formatMinToTime(stop.breakEndMin)}）
-                            </span>
-                          </div>
-                        )}
-
-                      <div className="timeline-leg tabular">
-                        {stop.fromBase ? (
-                          <span>
-                            出発拠点（{formatMinToTime(stop.departPrevMin)}頃）から移動：約
-                            {stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(2)}km）
-                          </span>
-                        ) : stop.order === 1 || stop.afterBreak ? (
-                          <span>拠点ピン未設定のため移動0分で開始</span>
-                        ) : (
-                          <span>
-                            移動（{formatMinToTime(stop.departPrevMin)}発）：約
-                            {stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(2)}km）
-                          </span>
-                        )}
-                        {stop.waitMin > 0 && (
-                          <span className="badge badge-neutral compact-badge">
-                            待機 {stop.waitMin}分
-                          </span>
-                        )}
-                      </div>
-
+                    return (
                       <div
-                        className={`timeline-stop${isSelected ? ' selected' : ''}${
-                          stop.compatibility === 'avoid' ? ' timeline-stop-avoid' : ''
-                        }`}
-                        onClick={() => onSelectVisit(visit.id, false)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            onSelectVisit(visit.id, false);
-                          }
-                        }}
+                        key={stop.visitId}
+                        style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
                       >
-                        <span className="stop-num" style={{ background: helper.color }}>
-                          {stop.order}
-                        </span>
-                        <div className="stop-body">
-                          <div className="stop-top">
-                            <span className="stop-time tabular">
-                              {formatMinToTime(stop.serviceStartMin)} 〜{' '}
-                              {formatMinToTime(stop.serviceEndMin)}
-                            </span>
-                            <span className="form-hint tabular">
-                              {visit.durationMin}分 / 希望 {visit.windowStart}〜{visit.windowEnd}
-                            </span>
-                          </div>
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: '6px',
-                              flexWrap: 'wrap',
-                            }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-                              <span className="stop-name">{visit.clientLabel}</span>
-                              {stop.compatibility === 'preferred' && (
-                                <span className="badge badge-safe compact-badge">◎ 優先</span>
-                              )}
-                              {stop.compatibility === 'avoid' && (
-                                <span className="badge badge-warn compact-badge">△ 回避希望</span>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              className="badge badge-primary compact-badge"
-                              style={{ border: '1px solid var(--primary-border)', cursor: 'pointer' }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onSelectVisit(visit.id, true);
-                              }}
-                            >
-                              <IconPin size={11} />
-                              <span>地図で見る</span>
-                            </button>
-                          </div>
-                          {stop.compatibility === 'avoid' && stop.compatibilityNote && (
-                            <div className="stop-avoid-reason">
-                              {stop.compatibilityNote}
+                        {stop.afterBreak &&
+                          stop.breakStartMin !== undefined &&
+                          stop.breakEndMin !== undefined && (
+                            <div className="break-divider tabular">
+                              <span>
+                                休憩・中抜け（{formatMinToTime(stop.breakStartMin)}〜
+                                {formatMinToTime(stop.breakEndMin)}）
+                              </span>
                             </div>
                           )}
-                          {visit.memo && <span className="stop-memo">{visit.memo}</span>}
+
+                        <div className="timeline-leg tabular">
+                          {stop.fromBase ? (
+                            <span>
+                              出発拠点（{formatMinToTime(stop.departPrevMin)}頃）から移動：約
+                              {stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(2)}km）
+                            </span>
+                          ) : stop.order === 1 || stop.afterBreak ? (
+                            <span>拠点ピン未設定のため移動0分で開始</span>
+                          ) : (
+                            <span>
+                              移動（{formatMinToTime(stop.departPrevMin)}発）：約
+                              {stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(2)}km）
+                            </span>
+                          )}
+                          {stop.waitMin > 0 && (
+                            <span className="badge badge-neutral compact-badge">
+                              待機 {stop.waitMin}分
+                            </span>
+                          )}
+                        </div>
+
+                        <div
+                          className={`timeline-stop${isSelected ? ' selected' : ''}${
+                            hasError
+                              ? ' timeline-stop-error'
+                              : hasManualWarn || stop.compatibility === 'avoid'
+                              ? ' timeline-stop-avoid'
+                              : ''
+                          }`}
+                          onClick={() => {
+                            onSelectVisit(visit.id, false);
+                            setAdjustTarget({
+                              kind: 'assigned',
+                              helperId: helper.id,
+                              visitId: visit.id,
+                              stopIndex,
+                            });
+                          }}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onSelectVisit(visit.id, false);
+                              setAdjustTarget({
+                                kind: 'assigned',
+                                helperId: helper.id,
+                                visitId: visit.id,
+                                stopIndex,
+                              });
+                            }
+                          }}
+                        >
+                          <span className="stop-num" style={{ background: helper.color }}>
+                            {stop.order}
+                          </span>
+                          <div className="stop-body">
+                            <div className="stop-top">
+                              <span className="stop-time tabular">
+                                {formatMinToTime(stop.serviceStartMin)} 〜{' '}
+                                {formatMinToTime(stop.serviceEndMin)}
+                              </span>
+                              <span className="form-hint tabular">
+                                {visit.durationMin}分 / 希望 {visit.windowStart}〜{visit.windowEnd}
+                              </span>
+                            </div>
+
+                            <div className="stop-title-actions">
+                              <div className="stop-name-badges">
+                                <span className="stop-name">{visit.clientLabel}</span>
+                                {stop.compatibility === 'preferred' && (
+                                  <span className="badge badge-safe compact-badge">◎ 優先</span>
+                                )}
+                                {stop.compatibility === 'avoid' &&
+                                  !manualWarnings.some((w) => w.kind === 'compatibility-avoid') && (
+                                    <span className="badge badge-warn compact-badge">△ 回避希望</span>
+                                  )}
+                                {manualWarnings.map((w, wIdx) => (
+                                  <span
+                                    key={wIdx}
+                                    className={`badge compact-badge ${
+                                      w.severity === 'error' ? 'badge-danger' : 'badge-warn'
+                                    }`}
+                                  >
+                                    {STOP_WARNING_BADGE_LABELS[w.kind]}
+                                  </span>
+                                ))}
+                              </div>
+
+                              <div className="stop-action-btns">
+                                <button
+                                  type="button"
+                                  className="badge badge-neutral compact-badge stop-mini-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSelectVisit(visit.id, false);
+                                    setAdjustTarget({
+                                      kind: 'assigned',
+                                      helperId: helper.id,
+                                      visitId: visit.id,
+                                      stopIndex,
+                                    });
+                                  }}
+                                >
+                                  <IconSliders size={11} />
+                                  <span>調整</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="badge badge-primary compact-badge stop-mini-btn stop-mini-btn-primary"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSelectVisit(visit.id, true);
+                                  }}
+                                >
+                                  <IconPin size={11} />
+                                  <span>地図</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {manualWarnings.length > 0 && (
+                              <ul
+                                className={`stop-warning-list${
+                                  hasError ? ' stop-warning-list-error' : ''
+                                }`}
+                              >
+                                {manualWarnings.map((w, wIdx) => (
+                                  <li key={wIdx}>{w.message}</li>
+                                ))}
+                              </ul>
+                            )}
+
+                            {manualWarnings.length === 0 &&
+                              stop.compatibility === 'avoid' &&
+                              stop.compatibilityNote && (
+                                <div className="stop-avoid-reason">{stop.compatibilityNote}</div>
+                              )}
+                            {visit.memo && <span className="stop-memo">{visit.memo}</span>}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </article>
-        );
-      })}
+                    );
+                  })
+                )}
+              </div>
+            </article>
+          );
+        })
+      )}
+
+      {/* Manual Adjust Modal */}
+      <ManualAdjustModal
+        target={adjustTarget}
+        helpers={helpers}
+        visits={visits}
+        routeResult={routeResult}
+        settings={settings}
+        onMoveStop={onManualMove}
+        onUnassignStop={onManualUnassign}
+        onAssignVisit={onManualAssign}
+        onJumpToMap={(visitId) => onSelectVisit(visitId, true)}
+        onEditVisit={onEditVisit}
+        onClose={() => setAdjustTarget(null)}
+      />
+
+      {/* LINE Copy Modal */}
+      <LineCopyModal
+        open={lineCopyOpen}
+        initialHelperId={lineCopyHelperId}
+        selectedDate={selectedDate}
+        helpers={helpers}
+        visits={visits}
+        routeResult={routeResult}
+        onClose={() => setLineCopyOpen(false)}
+      />
     </div>
   );
 }

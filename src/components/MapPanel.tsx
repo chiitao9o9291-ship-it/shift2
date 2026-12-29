@@ -257,7 +257,14 @@ export function MapPanel({
 
     const assignedLookup = new Map<
       string,
-      { helper: Helper; order: number; startMin: number; endMin: number }
+      {
+        helper: Helper;
+        order: number;
+        startMin: number;
+        endMin: number;
+        hasError: boolean;
+        warningCount: number;
+      }
     >();
 
     if (routeResult) {
@@ -272,11 +279,14 @@ export function MapPanel({
         route.stops.forEach((stop) => {
           const visit = visitMap.get(stop.visitId);
           if (!visit || !visit.location) return;
+          const mWarnings = stop.manualWarnings ?? [];
           assignedLookup.set(visit.id, {
             helper,
             order: stop.order,
             startMin: stop.serviceStartMin,
             endMin: stop.serviceEndMin,
+            hasError: mWarnings.some((w) => w.severity === 'error'),
+            warningCount: mWarnings.length,
           });
           if (stop.afterBreak && currentSegment.length > 0) {
             segments.push(currentSegment);
@@ -363,10 +373,11 @@ export function MapPanel({
       const isSelected = selectedVisitId === visit.id;
       const bgColor = assigned ? assigned.helper.color : routeResult ? '#B45309' : '#475569';
       const labelText = assigned ? String(assigned.order) : '•';
+      const warnClass = assigned?.hasError ? ' map-visit-marker-warn' : '';
 
       const icon = L.divIcon({
         className: 'pin-icon-wrap',
-        html: `<div class="map-visit-marker${isSelected ? ' selected' : ''}" style="background:${bgColor}">${labelText}</div>`,
+        html: `<div class="map-visit-marker${isSelected ? ' selected' : ''}${warnClass}" style="background:${bgColor}">${labelText}</div>`,
         iconSize: [32, 32],
         iconAnchor: [16, 16],
       });
@@ -390,6 +401,11 @@ export function MapPanel({
             assigned.startMin
           )}〜${formatMinToTime(assigned.endMin)}）`
         );
+        if (assigned.hasError) {
+          popupLines.push(
+            '<span style="color:#B91C3C;font-weight:700;">⚠ 警告あり（ルートタブで調整してください）</span>'
+          );
+        }
       } else if (routeResult) {
         popupLines.push('<span style="color:#9A5005;font-weight:700;">未割当</span>');
       }

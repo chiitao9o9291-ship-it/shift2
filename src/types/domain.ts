@@ -162,6 +162,28 @@ export interface TravelSettings {
   prepBufferMin: number;
 }
 
+export type StopWarningSeverity = 'error' | 'warn';
+
+export type StopWarningKind =
+  | 'time-overlap'
+  | 'insufficient-travel'
+  | 'break-overlap'
+  | 'outside-shift'
+  | 'window-overrun'
+  | 'compatibility-ng'
+  | 'compatibility-avoid'
+  | 'required-helper-mismatch'
+  | 'helper-off'
+  | 'missing-pin';
+
+export interface StopWarning {
+  kind: StopWarningKind;
+  severity: StopWarningSeverity;
+  message: string;
+}
+
+export type ResultViewMode = 'list' | 'timeline';
+
 export interface RouteStop {
   visitId: string;
   order: number; // 1-indexed
@@ -179,6 +201,7 @@ export interface RouteStop {
   afterBreak?: boolean;
   breakStartMin?: number;
   breakEndMin?: number;
+  manualWarnings?: StopWarning[];
 }
 
 export interface HelperRoute {
@@ -208,6 +231,11 @@ export interface RoutePlanResult {
   totalDistanceKm: number;
   avoidAssignedCount?: number;
   preferredAssignedCount?: number;
+  manuallyEdited?: boolean;
+  manualEditCount?: number;
+  lastManualEditAt?: string;
+  warningStopCount?: number;
+  errorStopCount?: number;
 }
 
 export interface ParsedVisitDraft {
