@@ -463,3 +463,131 @@ describe('4-level compatibility and daily shifts', () => {
     expect(result.unassigned[0].reasons.join(' ')).toContain('お休み');
   });
 });
+
+describe('multi-slot shifts (mid-day breaks)', () => {
+  it('rejects a visit strictly inside the mid-day break window', () => {
+    const h = makeHelper({
+      id: 'h_split',
+      name: 'ヘルパー中抜け',
+      timeSlots: [
+        { start: '08:30', end: '12:00' },
+        { start: '13:00', end: '17:00' },
+      ],
+    });
+    const v = makeVisit({
+      id: 'v_break',
+      clientLabel: '休憩中訪問',
+      windowStart: '12:10',
+      windowEnd: '12:50',
+      durationMin: 30,
+    });
+
+    const result = computeRoutePlan([h], [v], DEFAULT_SETTINGS);
+    expect(result.assignedCount).toBe(0);
+    expect(result.unassigned[0].reasons.join(' ')).toContain('休憩・中抜け');
+  });
+
+  it('rejects a visit straddling the break boundary', () => {
+    const h = makeHelper({
+      id: 'h_split',
+      name: 'ヘルパー中抜け',
+      timeSlots: [
+        { start: '08:30', end: '12:00' },
+        { start: '13:00', end: '17:00' },
+      ],
+    });
+    const v = makeVisit({
+      id: 'v_straddle',
+      clientLabel: 'またぎ訪問',
+      windowStart: '11:30',
+      windowEnd: '12:30',
+      durationMin: 60,
+    });
+
+    const result = computeRoutePlan([h], [v], DEFAULT_SETTINGS);
+    expect(result.assignedCount).toBe(0);
+    expect(result.unassigned).toHaveLength(1);
+  });
+
+  it('does not allow travel to occur during the break before the afternoon slot starts', () => {
+    const h = makeHelper({
+      id: 'h_split',
+      name: 'ヘルパー中抜け',
+      travelMode: 'walk',
+      baseLocation: { lat: 35.700, lng: 139.580 },
+      timeSlots: [
+        { start: '08:30', end: '12:00' },
+        { start: '13:00', end: '17:00' },
+      ],
+    });
+    // ~1km away by walk -> ~20 min travel from base; afternoon starts 13:00 so earliest serviceStart is ~13:20 -> ends 14:20 > 14:00
+    const v = makeVisit({
+      id: 'v_tight_pm',
+      clientLabel: '午後ギリギリ',
+      location: { lat: 35.709, lng: 139.580 },
+      windowStart: '13:00',
+      windowEnd: '14:00',
+      durationMin: 60,
+    });
+
+    const result = computeRoutePlan([h], [v], DEFAULT_SETTINGS);
+    expect(result.assignedCount).toBe(0);
+    expect(result.unassigned).toHaveLength(1);
+  });
+
+  it('assigns morning and afternoon visits around break and sets afterBreak metadata', () => {
+    const h = makeHelper({
+      id: 'h_split',
+      name: 'ヘルパー中抜け',
+      baseLocation: { lat: 35.703, lng: 139.580 },
+      timeSlots: [
+        { start: '08:30', end: '12:00' },
+        { start: '13:00', end: '17:00' },
+      ],
+    });
+    const vAm = makeVisit({
+      id: 'v_am',
+      clientLabel: '午前訪問',
+      location: { lat: 35.705, lng: 139.581 },
+      windowStart: '09:00',
+      windowEnd: '10:30',
+      durationMin: 60,
+    });
+    const vPm = makeVisit({
+      id: 'v_pm',
+      clientLabel: '午後訪問',
+      location: { lat: 35.704, lng: 139.578 },
+      windowStart: '13:30',
+      windowEnd: '15:00',
+      durationMin: 60,
+    });
+
+    const result = computeRoutePlan([h], [vAm, vPm], DEFAULT_SETTINGS);
+    expect(result.assignedCount).toBe(2);
+    const stops = result.routes[0].stops;
+    expect(stops[0].visitId).toBe('v_am');
+    expect(stops[0].slotIndex).toBe(0);
+    expect(stops[1].visitId).toBe('v_pm');
+    expect(stops[1].slotIndex).toBe(1);
+    expect(stops[1].afterBreak).toBe(true);
+    expect(stops[1].breakStartMin).toBe(12 * 60);
+    expect(stops[1].breakEndMin).toBe(13 * 60);
+    expect(stops[1].departPrevMin).toBeGreaterThanOrEqual(13 * 60);
+  });
+
+  it('warns and excludes helper when shift slots overlap', () => {
+    const h = makeHelper({
+      id: 'h_overlap',
+      name: 'ヘルパー重複',
+      timeSlots: [
+        { start: '09:00', end: '13:00' },
+        { start: '12:00', end: '17:00' },
+      ],
+    });
+    const v = makeVisit({ id: 'v1', clientLabel: '利用者1' });
+
+    const result = computeRoutePlan([h], [v], DEFAULT_SETTINGS);
+    expect(result.assignedCount).toBe(0);
+    expect(result.warnings.join(' ')).toContain('重複');
+  });
+});

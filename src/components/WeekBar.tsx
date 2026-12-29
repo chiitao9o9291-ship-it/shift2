@@ -18,7 +18,7 @@ export function WeekBar({ selectedDate, todayDate, days, onSelectDate }: WeekBar
   const weekStart = getWeekStartMonday(selectedDate);
   const weekDays = getWeekDays(weekStart);
   const rangeLabel = formatWeekRangeLabel(weekStart);
-  const isThisWeek = getWeekStartMonday(todayDate) === weekStart;
+  const isTodaySelected = selectedDate === todayDate;
 
   return (
     <section className="week-bar" aria-label="カレンダー週と日付の選択">
@@ -29,25 +29,22 @@ export function WeekBar({ selectedDate, todayDate, days, onSelectDate }: WeekBar
             type="button"
             className="btn btn-secondary btn-sm week-nav-btn"
             onClick={() => onSelectDate(addDays(selectedDate, -7))}
+            aria-label="前の週へ"
           >
             ‹ 前週
           </button>
 
           <div className="week-range-group">
             <span className="week-range-label tabular">{rangeLabel}</span>
-            {!isThisWeek || selectedDate !== todayDate ? (
+            {!isTodaySelected && (
               <button
                 id="week-today"
                 type="button"
                 className="btn btn-soft btn-sm week-today-btn"
                 onClick={() => onSelectDate(todayDate)}
               >
-                今週・今日
+                今日
               </button>
-            ) : (
-              <span className="badge badge-primary" style={{ fontSize: '0.72rem' }}>
-                今日を表示中
-              </span>
             )}
           </div>
 
@@ -56,6 +53,7 @@ export function WeekBar({ selectedDate, todayDate, days, onSelectDate }: WeekBar
             type="button"
             className="btn btn-secondary btn-sm week-nav-btn"
             onClick={() => onSelectDate(addDays(selectedDate, 7))}
+            aria-label="次の週へ"
           >
             次週 ›
           </button>

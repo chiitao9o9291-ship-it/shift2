@@ -17,7 +17,7 @@ interface ResultTabProps {
   selectedHelperFilter: string | null;
   selectedVisitId: string | null;
   onSelectHelperFilter: (helperId: string | null) => void;
-  onSelectVisit: (visitId: string) => void;
+  onSelectVisit: (visitId: string, jumpToMap?: boolean) => void;
   onEditVisit: (visitId: string) => void;
   onRequestLoadDummy: () => void;
 }
@@ -47,8 +47,8 @@ export function ResultTab({
         <p className="empty-title">{dateLabel} のルート案はまだありません</p>
         <p className="empty-desc">
           {helpers.length === 0 || visits.length === 0
-            ? '「ヘルパー」と「訪問先」を登録してから、下の「ルートを自動作成」ボタンを押してください。'
-            : `ヘルパー${helpers.filter((h) => h.working !== false).length}名稼働・訪問予定${visits.length}件から、相性と移動時間を考慮したルート案を作成できます。`}
+            ? '「ヘルパー」と「訪問先」を登録してから、下のボタンでルート案を作成してください。'
+            : `稼働${helpers.filter((h) => h.working !== false).length}名・訪問予定${visits.length}件から、相性・中抜け枠・移動時間を考慮したルート案を作成できます。`}
         </p>
         {helpers.length === 0 && visits.length === 0 && (
           <button type="button" className="btn btn-secondary" onClick={onRequestLoadDummy}>
@@ -67,10 +67,13 @@ export function ResultTab({
   const avoidCount = routeResult.avoidAssignedCount ?? 0;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      <div className="section-header">
-        <h2 className="section-title">{dateLabel} のルート計算結果</h2>
-        <span className="form-hint tabular">計算時刻：{routeResult.calculatedAt}</span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+      <div className="section-header compact-section-header">
+        <h2 className="section-title">
+          ルート結果
+          <span className="section-date-sub">（{dateLabel}）</span>
+        </h2>
+        <span className="form-hint tabular">計算：{routeResult.calculatedAt}</span>
       </div>
 
       <div className="summary-grid">
@@ -103,11 +106,7 @@ export function ResultTab({
       </div>
 
       {avoidCount > 0 && (
-        <div
-          className="notice-banner notice-banner-warn"
-          style={{ margin: 0 }}
-          role="status"
-        >
+        <div className="notice-banner notice-banner-warn" style={{ margin: 0 }} role="status">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
             <IconAlert size={15} />
             <span>
@@ -208,14 +207,14 @@ export function ResultTab({
               <div className="entity-title-row">
                 <span className="color-dot" style={{ background: helper.color }} />
                 <span className="entity-name">{helper.name}</span>
-                <span className="badge badge-neutral">
+                <span className="badge badge-neutral compact-badge">
                   {TRAVEL_MODE_LABELS[helper.travelMode]}
                 </span>
                 {helper.working === false && (
-                  <span className="badge badge-neutral">休み</span>
+                  <span className="badge badge-neutral compact-badge">休み</span>
                 )}
               </div>
-              <div className="entity-meta tabular" style={{ fontSize: '0.8rem' }}>
+              <div className="entity-meta tabular" style={{ fontSize: '0.78rem' }}>
                 <span>{route.stops.length}件</span>
                 <span>移動 約{route.totalTravelMin}分</span>
                 <span>約{route.totalDistanceKm.toFixed(1)}km</span>
@@ -224,7 +223,7 @@ export function ResultTab({
 
             <div className="route-timeline">
               {route.stops.length === 0 ? (
-                <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--text-muted)' }}>
+                <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
                   {helper.working === false
                     ? 'この日はお休み（非稼働）に設定されています。'
                     : '割り当てられた訪問予定はありません。'}
@@ -240,13 +239,24 @@ export function ResultTab({
                       key={stop.visitId}
                       style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
                     >
+                      {stop.afterBreak &&
+                        stop.breakStartMin !== undefined &&
+                        stop.breakEndMin !== undefined && (
+                          <div className="break-divider tabular">
+                            <span>
+                              休憩・中抜け（{formatMinToTime(stop.breakStartMin)}〜
+                              {formatMinToTime(stop.breakEndMin)}）
+                            </span>
+                          </div>
+                        )}
+
                       <div className="timeline-leg tabular">
                         {stop.fromBase ? (
                           <span>
                             出発拠点（{formatMinToTime(stop.departPrevMin)}頃）から移動：約
                             {stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(2)}km）
                           </span>
-                        ) : stop.order === 1 ? (
+                        ) : stop.order === 1 || stop.afterBreak ? (
                           <span>拠点ピン未設定のため移動0分で開始</span>
                         ) : (
                           <span>
@@ -255,7 +265,9 @@ export function ResultTab({
                           </span>
                         )}
                         {stop.waitMin > 0 && (
-                          <span className="badge badge-neutral">待機 {stop.waitMin}分</span>
+                          <span className="badge badge-neutral compact-badge">
+                            待機 {stop.waitMin}分
+                          </span>
                         )}
                       </div>
 
@@ -263,13 +275,13 @@ export function ResultTab({
                         className={`timeline-stop${isSelected ? ' selected' : ''}${
                           stop.compatibility === 'avoid' ? ' timeline-stop-avoid' : ''
                         }`}
-                        onClick={() => onSelectVisit(visit.id)}
+                        onClick={() => onSelectVisit(visit.id, false)}
                         role="button"
                         tabIndex={0}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            onSelectVisit(visit.id);
+                            onSelectVisit(visit.id, false);
                           }
                         }}
                       >
@@ -291,23 +303,31 @@ export function ResultTab({
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'space-between',
-                              gap: '8px',
+                              gap: '6px',
                               flexWrap: 'wrap',
                             }}
                           >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
                               <span className="stop-name">{visit.clientLabel}</span>
                               {stop.compatibility === 'preferred' && (
-                                <span className="badge badge-safe">◎ 優先</span>
+                                <span className="badge badge-safe compact-badge">◎ 優先</span>
                               )}
                               {stop.compatibility === 'avoid' && (
-                                <span className="badge badge-warn">△ 回避希望</span>
+                                <span className="badge badge-warn compact-badge">△ 回避希望</span>
                               )}
                             </div>
-                            <span className="badge badge-primary" style={{ fontSize: '0.72rem' }}>
+                            <button
+                              type="button"
+                              className="badge badge-primary compact-badge"
+                              style={{ border: '1px solid var(--primary-border)', cursor: 'pointer' }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectVisit(visit.id, true);
+                              }}
+                            >
                               <IconPin size={11} />
                               <span>地図で見る</span>
-                            </span>
+                            </button>
                           </div>
                           {stop.compatibility === 'avoid' && stop.compatibilityNote && (
                             <div className="stop-avoid-reason">

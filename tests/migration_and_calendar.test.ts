@@ -89,15 +89,18 @@ describe('v1 -> v2 automatic migration and corrupt recovery', () => {
     const res = parseAndMigrateRawState(JSON.stringify(v1), '2026-12-29');
     expect(res.migratedFromV1).toBe(true);
     expect(res.recoveredFromCorrupt).toBe(false);
-    expect(res.state.version).toBe(2);
+    expect(res.state.version).toBe(3);
+    expect(res.state.bases).toEqual([]);
     expect(res.state.selectedDate).toBe('2026-12-29');
     expect(res.state.helpers).toHaveLength(2);
+    expect(res.state.helpers[0].defaultTimeSlots).toEqual([{ start: '08:30', end: '17:00' }]);
     expect(res.state.clients).toHaveLength(1);
     expect(res.state.clients[0].compatibility.h2).toBe('ng');
     expect(res.state.clients[0].requiredHelperId).toBe('h1');
 
     const migratedDay = res.state.days['2026-12-29'];
     expect(migratedDay).toBeDefined();
+    expect(migratedDay.helperShifts.h1.timeSlots).toEqual([{ start: '08:30', end: '17:00' }]);
     expect(migratedDay.visits).toHaveLength(1);
     expect(migratedDay.routeResult?.calculatedAt).toBe('09:00');
 
@@ -108,12 +111,12 @@ describe('v1 -> v2 automatic migration and corrupt recovery', () => {
   it('recovers safely from corrupted JSON or unknown schema without throwing', () => {
     const corrupt = parseAndMigrateRawState('{bad json', '2026-12-29');
     expect(corrupt.recoveredFromCorrupt).toBe(true);
-    expect(corrupt.state.version).toBe(2);
+    expect(corrupt.state.version).toBe(3);
     expect(corrupt.state.helpers).toHaveLength(0);
 
     const unknown = parseAndMigrateRawState(JSON.stringify({ version: 99 }), '2026-12-29');
     expect(unknown.recoveredFromCorrupt).toBe(true);
-    expect(unknown.state.version).toBe(2);
+    expect(unknown.state.version).toBe(3);
   });
 
   it('prunes dangling helper/client references and strips normal/conflicting compatibility entries on v2 load', () => {
@@ -161,6 +164,8 @@ describe('v1 -> v2 automatic migration and corrupt recovery', () => {
 
     const res = parseAndMigrateRawState(JSON.stringify(v2), '2026-12-29');
     expect(res.recoveredFromCorrupt).toBe(false);
+    expect(res.state.version).toBe(3);
+    expect(res.state.helpers[0].defaultTimeSlots).toEqual([{ start: '09:00', end: '17:00' }]);
     expect(res.state.clients[0].compatibility).toEqual({});
     expect(res.state.days['bad-key']).toBeUndefined();
     expect(res.state.days['2026-12-29'].visits).toHaveLength(1);
@@ -172,8 +177,9 @@ describe('copyDayPlan and shared masters', () => {
   it('copies visits and optionally helper shifts without mutating source date and reuses shared clientId', () => {
     const dummy = createDummyV2Data('2026-12-29');
     const state: AppState = {
-      version: 2,
+      version: 3,
       selectedDate: '2026-12-29',
+      bases: dummy.bases,
       helpers: dummy.helpers,
       clients: dummy.clients,
       days: {
@@ -186,6 +192,7 @@ describe('copyDayPlan and shared masters', () => {
               working: false,
               availableStart: '09:00',
               availableEnd: '16:00',
+              timeSlots: [{ start: '09:00', end: '16:00' }],
             },
           },
           routeResult: {

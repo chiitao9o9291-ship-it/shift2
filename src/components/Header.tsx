@@ -1,24 +1,17 @@
-import { IconDemo, IconLock, IconRoute, IconSettings, IconTrash } from './Icons';
+import { IconLock, IconMenu, IconRoute } from './Icons';
 
 interface HeaderProps {
   onOpenPrivacyInfo: () => void;
-  onOpenSettings: () => void;
-  onRequestLoadDummy: () => void;
-  onRequestWipeAll: () => void;
+  onOpenMenu: () => void;
 }
 
-export function Header({
-  onOpenPrivacyInfo,
-  onOpenSettings,
-  onRequestLoadDummy,
-  onRequestWipeAll,
-}: HeaderProps) {
+export function Header({ onOpenPrivacyInfo, onOpenMenu }: HeaderProps) {
   return (
     <header className="app-header">
       <div className="app-header-inner">
         <div className="brand-group">
           <span className="brand-mark" aria-hidden="true">
-            <IconRoute size={20} />
+            <IconRoute size={18} />
           </span>
           <h1 className="brand-title">訪問ルート案メーカー</h1>
           <button
@@ -28,40 +21,22 @@ export function Header({
             onClick={onOpenPrivacyInfo}
             title="データ保護についての説明を表示"
           >
-            <IconLock size={13} />
-            <span>端末内のみ保存・外部送信なし</span>
+            <IconLock size={12} />
+            <span className="privacy-text-long">端末内のみ保存・外部送信なし</span>
+            <span className="privacy-text-short">端末内のみ</span>
           </button>
         </div>
 
-        <nav className="header-actions" aria-label="アプリ操作">
-          <button
-            id="btn-open-settings"
-            type="button"
-            className="header-btn"
-            onClick={onOpenSettings}
-          >
-            <IconSettings size={15} />
-            <span>設定</span>
-          </button>
-          <button
-            id="btn-load-dummy"
-            type="button"
-            className="header-btn"
-            onClick={onRequestLoadDummy}
-          >
-            <IconDemo size={15} />
-            <span>ダミー読込</span>
-          </button>
-          <button
-            id="btn-wipe-all"
-            type="button"
-            className="header-btn header-btn-danger"
-            onClick={onRequestWipeAll}
-          >
-            <IconTrash size={15} />
-            <span>全データ消去</span>
-          </button>
-        </nav>
+        <button
+          id="btn-open-menu"
+          type="button"
+          className="header-menu-btn"
+          onClick={onOpenMenu}
+          aria-label="メニューを開く"
+        >
+          <IconMenu size={19} />
+          <span>メニュー</span>
+        </button>
       </div>
     </header>
   );

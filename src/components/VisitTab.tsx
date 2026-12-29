@@ -110,7 +110,6 @@ export function VisitTab({
     setEditingVisitId(visit.id);
     if (client) {
       applyClientFields(client);
-      // Extract dayMemo if combined string starts with client.memo + ' / '
       if (client.memo && visit.memo.startsWith(client.memo + ' / ')) {
         setDayMemo(visit.memo.slice(client.memo.length + 3));
       } else if (!client.memo && visit.memo) {
@@ -278,10 +277,11 @@ export function VisitTab({
   const dateLabel = formatJapaneseDate(selectedDate);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      <div className="section-header">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      <div className="section-header compact-section-header">
         <h2 className="section-title">
-          {dateLabel} の訪問予定（{dayVisits.length}件）
+          訪問 {dayVisits.length}件
+          <span className="section-date-sub">（{dateLabel}）</span>
         </h2>
         {!formOpen && (
           <div className="section-actions">
@@ -291,8 +291,8 @@ export function VisitTab({
               className="btn btn-secondary btn-sm"
               onClick={onOpenCopyDay}
             >
-              <IconPaste size={14} />
-              <span>他日からコピー</span>
+              <IconPaste size={13} />
+              <span>コピー</span>
             </button>
             <button
               id="btn-open-bulk-import"
@@ -300,8 +300,8 @@ export function VisitTab({
               className="btn btn-secondary btn-sm"
               onClick={onOpenBulkImport}
             >
-              <IconPaste size={14} />
-              <span>定型文を取り込み</span>
+              <IconPaste size={13} />
+              <span>一括</span>
             </button>
             <button
               id="btn-add-visit"
@@ -309,18 +309,17 @@ export function VisitTab({
               className="btn btn-soft btn-sm"
               onClick={openNewForm}
             >
-              <IconPlus size={15} />
-              <span>訪問先を追加</span>
+              <IconPlus size={14} />
+              <span>追加</span>
             </button>
           </div>
         )}
       </div>
 
       {missingPinCount > 0 && !formOpen && (
-        <div className="notice-banner notice-banner-warn" style={{ margin: 0 }}>
+        <div className="notice-banner notice-banner-warn" style={{ margin: 0, padding: '7px 10px', fontSize: '0.8rem' }}>
           <span>
-            位置ピンが未設定の訪問先が <strong>{missingPinCount}件</strong>{' '}
-            あります。ルート計算に含めるには「未設定」ボタンを押して地図上でピンを置いてください。
+            位置ピン未設定が <strong>{missingPinCount}件</strong> あります（下の「未設定」ボタンから設定できます）。
           </span>
         </div>
       )}
@@ -328,7 +327,7 @@ export function VisitTab({
       {formOpen && (
         <form className="form-card" onSubmit={handleSubmit} noValidate>
           <h3 className="form-title">
-            <IconPin size={17} />
+            <IconPin size={16} />
             <span>
               {editingVisitId
                 ? `訪問予定を編集（${dateLabel}）`
@@ -603,25 +602,25 @@ export function VisitTab({
           </span>
           <p className="empty-title">{dateLabel} の訪問予定はまだありません</p>
           <p className="empty-desc">
-            1件ずつ追加するほか、別の日の予定をコピーしたり、定型メモをまとめて取り込むことができます。
+            1件ずつ追加するほか、別の日からコピー・定型メモ一括取り込みができます。
           </p>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'center' }}>
             <button type="button" className="btn btn-primary" onClick={openNewForm}>
               <IconPlus size={16} />
-              <span>訪問先を追加</span>
+              <span>追加</span>
             </button>
             <button type="button" className="btn btn-secondary" onClick={onOpenCopyDay}>
-              <IconPaste size={16} />
+              <IconPaste size={15} />
               <span>他日からコピー</span>
             </button>
             <button type="button" className="btn btn-secondary" onClick={onOpenBulkImport}>
-              <IconPaste size={16} />
-              <span>定型文を取り込み</span>
+              <IconPaste size={15} />
+              <span>一括取り込み</span>
             </button>
           </div>
         </div>
       ) : (
-        <div className="entity-list">
+        <div className="entity-list compact-list">
           {sortedVisits.map((visit) => {
             const reqHelper = visit.requiredHelperId
               ? helperMap.get(visit.requiredHelperId)
@@ -634,42 +633,30 @@ export function VisitTab({
               }));
 
             return (
-              <article key={visit.id} className="entity-card">
-                <div className="entity-card-top">
-                  <div className="entity-title-row">
-                    <span className="entity-name">{visit.clientLabel}</span>
-                    {reqHelper && (
-                      <span className="badge badge-info">必須：{reqHelper.name}</span>
-                    )}
-                    {compatEntries.map((entry) => {
-                      const cls =
-                        entry.level === 'preferred'
-                          ? 'badge-safe'
-                          : entry.level === 'avoid'
-                          ? 'badge-warn'
-                          : 'badge-danger';
-                      return (
-                        <span key={`${entry.helperName}-${entry.level}`} className={`badge ${cls}`}>
-                          {COMPATIBILITY_META[entry.level].symbol} {entry.helperName}
-                        </span>
-                      );
-                    })}
+              <article key={visit.id} className="compact-visit-card">
+                <div className="compact-visit-top">
+                  <div className="compact-visit-title-group">
+                    <strong className="compact-card-title">{visit.clientLabel}</strong>
+                    <span className="compact-visit-time tabular">
+                      {visit.windowStart}〜{visit.windowEnd}（{visit.durationMin}分）
+                    </span>
                   </div>
                   {visit.location ? (
                     <button
                       type="button"
-                      className="badge badge-safe"
+                      className="badge badge-safe compact-badge"
                       style={{ cursor: 'pointer', border: '1px solid var(--safe-border)' }}
                       onClick={() => onSelectVisitOnMap(visit.id)}
                       title="地図上で表示"
                     >
-                      <IconPin size={12} />
-                      <span>設定済</span>
+                      <IconPin size={11} />
+                      <span>地図</span>
                     </button>
                   ) : (
                     <button
                       type="button"
-                      className="pin-missing-btn"
+                      className="badge badge-warn compact-badge"
+                      style={{ border: '1px solid var(--warn-border)', cursor: 'pointer' }}
                       onClick={() =>
                         onStartPinPick(
                           visit.clientLabel,
@@ -680,43 +667,57 @@ export function VisitTab({
                         )
                       }
                     >
-                      <IconPin size={13} />
-                      <span>未設定・地図で設定</span>
+                      <IconPin size={11} />
+                      <span>未設定</span>
                     </button>
                   )}
                 </div>
 
-                <div className="entity-meta tabular">
-                  <span>
-                    希望：{visit.windowStart} 〜 {visit.windowEnd}
-                  </span>
-                  <span>所要：{visit.durationMin}分</span>
-                </div>
-
-                {visit.memo && (
-                  <div className="entity-memo">
-                    <span className="entity-memo-tag">端末内メモ</span>
-                    {visit.memo}
+                <div className="compact-visit-bottom">
+                  <div className="compact-visit-chips">
+                    {reqHelper && (
+                      <span className="badge badge-info compact-badge">必須：{reqHelper.name}</span>
+                    )}
+                    {compatEntries.map((entry) => {
+                      const cls =
+                        entry.level === 'preferred'
+                          ? 'badge-safe'
+                          : entry.level === 'avoid'
+                          ? 'badge-warn'
+                          : 'badge-danger';
+                      return (
+                        <span
+                          key={`${entry.helperName}-${entry.level}`}
+                          className={`badge ${cls} compact-badge`}
+                        >
+                          {COMPATIBILITY_META[entry.level].symbol} {entry.helperName}
+                        </span>
+                      );
+                    })}
+                    {visit.memo && (
+                      <span className="compact-memo-inline" title={visit.memo}>
+                        {visit.memo}
+                      </span>
+                    )}
                   </div>
-                )}
-
-                <div className="entity-actions">
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => openEditForm(visit)}
-                  >
-                    <IconEdit size={14} />
-                    <span>編集・相性</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger-outline btn-sm"
-                    onClick={() => onRequestDeleteVisit(visit)}
-                  >
-                    <IconTrash size={14} />
-                    <span>この日から削除</span>
-                  </button>
+                  <div className="compact-card-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm compact-action-btn"
+                      onClick={() => openEditForm(visit)}
+                    >
+                      <IconEdit size={13} />
+                      <span>編集</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger-outline btn-sm compact-action-btn"
+                      onClick={() => onRequestDeleteVisit(visit)}
+                      aria-label={`${visit.clientLabel}をこの日から削除`}
+                    >
+                      <IconTrash size={13} />
+                    </button>
+                  </div>
                 </div>
               </article>
             );

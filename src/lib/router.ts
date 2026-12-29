@@ -1,4 +1,5 @@
 import {
+  getHelperTimeSlots,
   getVisitCompatibility,
   type Helper,
   type HelperRoute,
@@ -9,7 +10,12 @@ import {
   type Visit,
 } from '../types/domain';
 import { estimateTravel, sanitizeSettings } from './distance';
-import { formatMinToTime, parseTimeToMin } from './time';
+import {
+  formatMinToTime,
+  formatTimeSlotsSummary,
+  parseTimeToMin,
+  validateTimeSlots,
+} from './time';
 
 const MAX_LOCAL_SEARCH_PASSES = 200;
 const TIME_LIMIT_MS = 150;
@@ -32,6 +38,31 @@ export interface SequenceEvaluation {
   failReason?: string;
 }
 
+interface ParsedShiftSlot {
+  start: string;
+  end: string;
+  startMin: number;
+  endMin: number;
+}
+
+function getValidatedHelperSlots(helper: Helper): {
+  valid: boolean;
+  errors: string[];
+  slots: ParsedShiftSlot[];
+} {
+  const check = validateTimeSlots(getHelperTimeSlots(helper));
+  if (!check.valid) {
+    return { valid: false, errors: check.errors, slots: [] };
+  }
+  const slots: ParsedShiftSlot[] = check.sorted.map((s) => ({
+    start: s.start,
+    end: s.end,
+    startMin: parseTimeToMin(s.start)!,
+    endMin: parseTimeToMin(s.end)!,
+  }));
+  return { valid: true, errors: [], slots };
+}
+
 function emptyFail(failReason: string, failVisitId?: string): SequenceEvaluation {
   return {
     feasible: false,
@@ -49,8 +80,8 @@ function emptyFail(failReason: string, failVisitId?: string): SequenceEvaluation
 
 /**
  * Evaluates whether a helper can execute an ordered list of visits while respecting
- * working flag, available hours, travel time from base/previous visit, time windows,
- * required helper, and 4-level compatibility (× NG strictly blocked).
+ * working flag, multiple shift slots (strictly NO visits or travel crossing breaks),
+ * travel time from base/previous visit, time windows, required helper, and 4-level compatibility.
  */
 export function evaluateHelperSequence(
   helper: Helper,
@@ -62,13 +93,14 @@ export function evaluateHelperSequence(
     return emptyFail(`「${helper.name}」はこの日お休み（非稼働）です。`);
   }
 
-  const safeSettings = sanitizeSettings(settings);
-  const availStart = parseTimeToMin(helper.availableStart);
-  const availEnd = parseTimeToMin(helper.availableEnd);
-
-  if (availStart === null || availEnd === null || availStart >= availEnd) {
-    return emptyFail(`「${helper.name}」の稼働時間帯設定が無効です。`);
+  const slotInfo = getValidatedHelperSlots(helper);
+  if (!slotInfo.valid) {
+    return emptyFail(
+      `「${helper.name}」の稼働時間帯設定が無効です（${slotInfo.errors.join(' ')}）。`
+    );
   }
+  const slots = slotInfo.slots;
+  const safeSettings = sanitizeSettings(settings);
 
   const stops: RouteStop[] = [];
   let totalTravelMin = 0;
@@ -77,6 +109,7 @@ export function evaluateHelperSequence(
   let totalWaitMin = 0;
   let preferredCount = 0;
   let avoidCount = 0;
+  let currentSlotIdx = 0;
   let prevVisit: Visit | null = null;
   let prevStop: RouteStop | null = null;
 
@@ -122,109 +155,143 @@ export function evaluateHelperSequence(
       );
     }
 
-    let departPrevMin: number;
-    let arrivalMin: number;
-    let travelMin = 0;
-    let distanceKm = 0;
-    let fromBase = false;
+    const lastStop: RouteStop | null = prevStop;
+    const lastVisit: Visit | null = prevVisit;
+    let placedStop: RouteStop | null = null;
+    let placedSlotIdx: number = currentSlotIdx;
 
-    if (i === 0 || !prevStop || !prevVisit || !prevVisit.location) {
-      fromBase = Boolean(helper.baseLocation);
-      if (helper.baseLocation) {
-        const est = estimateTravel(
-          helper.baseLocation,
-          visit.location,
-          helper.travelMode,
-          safeSettings
-        );
-        travelMin = est.minutes;
-        distanceKm = est.distanceKm;
-      }
-      const earliestArrival = availStart + travelMin;
-      const serviceStartMin = Math.max(earliestArrival, windowStart);
-      departPrevMin = Math.max(availStart, serviceStartMin - travelMin);
-      arrivalMin = departPrevMin + travelMin;
-      const waitMin = Math.max(0, serviceStartMin - arrivalMin);
-      const serviceEndMin = serviceStartMin + durationMin;
-
-      if (departPrevMin < availStart || serviceEndMin > windowEnd || serviceEndMin > availEnd) {
-        return emptyFail(
-          fromBase
-            ? `出発拠点からの移動（約${travelMin}分）を含めると希望時間または稼働時間に収まりません。`
-            : '希望時間または稼働時間に収まりません。',
-          visit.id
-        );
-      }
-
-      const stop: RouteStop = {
-        visitId: visit.id,
-        order: i + 1,
-        departPrevMin,
-        arrivalMin,
-        serviceStartMin,
-        serviceEndMin,
-        travelFromPrevMin: travelMin,
-        distanceFromPrevKm: distanceKm,
-        waitMin,
-        fromBase,
-        compatibility: compat,
-      };
-      stops.push(stop);
-      totalTravelMin += travelMin;
-      totalDistanceKm += distanceKm;
-      totalCareMin += durationMin;
-      totalWaitMin += waitMin;
-      if (compat === 'preferred') preferredCount += 1;
-      if (compat === 'avoid') avoidCount += 1;
-      prevStop = stop;
-      prevVisit = visit;
-    } else {
+    // Option 1: continue inside the current shift slot (when there is a previous stop)
+    if (lastStop && lastVisit && lastVisit.location) {
+      const slot = slots[currentSlotIdx];
       const est = estimateTravel(
-        prevVisit.location,
+        lastVisit.location,
         visit.location,
         helper.travelMode,
         safeSettings
       );
-      travelMin = est.minutes;
-      distanceKm = est.distanceKm;
-      departPrevMin = prevStop.serviceEndMin;
-      arrivalMin = departPrevMin + travelMin;
-      const serviceStartMin = Math.max(arrivalMin, windowStart);
-      const waitMin = Math.max(0, serviceStartMin - arrivalMin);
-      const serviceEndMin = serviceStartMin + durationMin;
+      const departPrevMin: number = lastStop.serviceEndMin;
+      const arrivalMin: number = departPrevMin + est.minutes;
+      const serviceStartMin: number = Math.max(arrivalMin, windowStart);
+      const waitMin: number = Math.max(0, serviceStartMin - arrivalMin);
+      const serviceEndMin: number = serviceStartMin + durationMin;
 
-      if (serviceEndMin > windowEnd || serviceEndMin > availEnd) {
+      if (
+        arrivalMin <= slot.endMin &&
+        serviceEndMin <= slot.endMin &&
+        serviceEndMin <= windowEnd
+      ) {
+        placedStop = {
+          visitId: visit.id,
+          order: i + 1,
+          departPrevMin,
+          arrivalMin,
+          serviceStartMin,
+          serviceEndMin,
+          travelFromPrevMin: est.minutes,
+          distanceFromPrevKm: est.distanceKm,
+          waitMin,
+          fromBase: false,
+          compatibility: compat,
+          slotIndex: currentSlotIdx,
+          afterBreak: false,
+        };
+      }
+    }
+
+    // Option 2: start inside the first available shift slot (strictly no travel during breaks!)
+    if (!placedStop) {
+      const startK: number = lastStop === null ? 0 : currentSlotIdx + 1;
+      for (let k: number = startK; k < slots.length; k++) {
+        const slot = slots[k];
+        let travelMin = 0;
+        let distanceKm = 0;
+        let fromBase = false;
+
+        if (helper.baseLocation) {
+          const est = estimateTravel(
+            helper.baseLocation,
+            visit.location,
+            helper.travelMode,
+            safeSettings
+          );
+          travelMin = est.minutes;
+          distanceKm = est.distanceKm;
+          fromBase = true;
+        } else if (lastVisit && lastVisit.location) {
+          const est = estimateTravel(
+            lastVisit.location,
+            visit.location,
+            helper.travelMode,
+            safeSettings
+          );
+          travelMin = est.minutes;
+          distanceKm = est.distanceKm;
+          fromBase = false;
+        }
+
+        const earliestArrival: number = slot.startMin + travelMin;
+        const serviceStartMin: number = Math.max(earliestArrival, windowStart);
+        const departPrevMin: number = Math.max(slot.startMin, serviceStartMin - travelMin);
+        const arrivalMin: number = departPrevMin + travelMin;
+        const waitMin: number = Math.max(0, serviceStartMin - arrivalMin);
+        const serviceEndMin: number = serviceStartMin + durationMin;
+
+        if (
+          departPrevMin >= slot.startMin &&
+          serviceEndMin <= slot.endMin &&
+          serviceEndMin <= windowEnd
+        ) {
+          const isAfterBreak: boolean = lastStop !== null;
+          placedStop = {
+            visitId: visit.id,
+            order: i + 1,
+            departPrevMin,
+            arrivalMin,
+            serviceStartMin,
+            serviceEndMin,
+            travelFromPrevMin: travelMin,
+            distanceFromPrevKm: distanceKm,
+            waitMin,
+            fromBase,
+            compatibility: compat,
+            slotIndex: k,
+            afterBreak: isAfterBreak,
+            breakStartMin: isAfterBreak ? slots[currentSlotIdx].endMin : undefined,
+            breakEndMin: isAfterBreak ? slot.startMin : undefined,
+          };
+          placedSlotIdx = k;
+          break;
+        }
+      }
+    }
+
+    if (!placedStop) {
+      if (prevStop && prevVisit) {
         return emptyFail(
           `「${prevVisit.clientLabel}」（〜${formatMinToTime(
             prevStop.serviceEndMin
-          )}）および移動（約${travelMin}分）と時間が重複します。`,
+          )}）との重複、または休憩・中抜け時間帯と重なるため収まりません。`,
           visit.id
         );
       }
-
-      const stop: RouteStop = {
-        visitId: visit.id,
-        order: i + 1,
-        departPrevMin,
-        arrivalMin,
-        serviceStartMin,
-        serviceEndMin,
-        travelFromPrevMin: travelMin,
-        distanceFromPrevKm: distanceKm,
-        waitMin,
-        fromBase: false,
-        compatibility: compat,
-      };
-      stops.push(stop);
-      totalTravelMin += travelMin;
-      totalDistanceKm += distanceKm;
-      totalCareMin += durationMin;
-      totalWaitMin += waitMin;
-      if (compat === 'preferred') preferredCount += 1;
-      if (compat === 'avoid') avoidCount += 1;
-      prevStop = stop;
-      prevVisit = visit;
+      return emptyFail(
+        slots.length > 1
+          ? `稼働時間帯（${formatTimeSlotsSummary(slots)}）に収まりません（休憩・中抜け時間は移動・訪問不可）。`
+          : '希望時間または稼働時間に収まりません。',
+        visit.id
+      );
     }
+
+    stops.push(placedStop);
+    totalTravelMin += placedStop.travelFromPrevMin;
+    totalDistanceKm += placedStop.distanceFromPrevKm;
+    totalCareMin += durationMin;
+    totalWaitMin += placedStop.waitMin;
+    if (compat === 'preferred') preferredCount += 1;
+    if (compat === 'avoid') avoidCount += 1;
+    currentSlotIdx = placedSlotIdx;
+    prevStop = placedStop;
+    prevVisit = visit;
   }
 
   return {
@@ -254,24 +321,15 @@ function isBetterMetric(
   bCount: number,
   distEpsilon = 0.001
 ): boolean {
-  // 1. Minimize △ (avoid) assignments first
   if (aAvoid !== bAvoid) return aAvoid < bAvoid;
 
-  // 2. Balance ◎ (preferred) vs travel time
   const aWeighted = aTravel - PREFERRED_BONUS_MIN * aPref;
   const bWeighted = bTravel - PREFERRED_BONUS_MIN * bPref;
   if (aWeighted !== bWeighted) return aWeighted < bWeighted;
 
-  // 3. Actual travel time
   if (aTravel !== bTravel) return aTravel < bTravel;
-
-  // 4. Road distance
   if (Math.abs(aDist - bDist) > distEpsilon) return aDist < bDist;
-
-  // 5. Wait time
   if (aWait !== bWait) return aWait < bWait;
-
-  // 6. Tie breaker (position or load balance)
   return aCount < bCount;
 }
 
@@ -388,13 +446,14 @@ function getEligibleHelpers(visit: Visit, helpers: Helper[]): Helper[] {
     if (visit.requiredHelperId && helper.id !== visit.requiredHelperId) return false;
     if (getVisitCompatibility(visit, helper.id) === 'ng') return false;
 
-    const hStart = parseTimeToMin(helper.availableStart);
-    const hEnd = parseTimeToMin(helper.availableEnd);
-    if (hStart === null || hEnd === null || hStart >= hEnd) return false;
+    const slotInfo = getValidatedHelperSlots(helper);
+    if (!slotInfo.valid) return false;
 
-    const overlapStart = Math.max(hStart, vStart);
-    const overlapEnd = Math.min(hEnd, vEnd);
-    return overlapEnd - overlapStart >= visit.durationMin;
+    return slotInfo.slots.some((slot) => {
+      const overlapStart = Math.max(slot.startMin, vStart);
+      const overlapEnd = Math.min(slot.endMin, vEnd);
+      return overlapEnd - overlapStart >= visit.durationMin;
+    });
   });
 }
 
@@ -408,8 +467,6 @@ function explainHelperConflict(
 ): string {
   const vStart = parseTimeToMin(visit.windowStart)!;
   const vEnd = parseTimeToMin(visit.windowEnd)!;
-  const hStart = parseTimeToMin(helper.availableStart);
-  const hEnd = parseTimeToMin(helper.availableEnd);
 
   if (helper.working === false) {
     return compact
@@ -426,32 +483,40 @@ function explainHelperConflict(
       ? `${helper.name}：×NG指定`
       : `「${helper.name}」：NG担当（相性 × NG）に指定されています。`;
   }
-  if (hStart === null || hEnd === null || hStart >= hEnd) {
+
+  const slotInfo = getValidatedHelperSlots(helper);
+  if (!slotInfo.valid) {
     return compact
       ? `${helper.name}：稼働時間無効`
-      : `「${helper.name}」：稼働時間帯の設定が無効です。`;
+      : `「${helper.name}」：稼働時間帯の設定が無効です（${slotInfo.errors.join(' ')}）。`;
   }
 
-  const overlapStart = Math.max(hStart, vStart);
-  const overlapEnd = Math.min(hEnd, vEnd);
-  if (overlapEnd - overlapStart < visit.durationMin) {
+  const slots = slotInfo.slots;
+  const slotsLabel = formatTimeSlotsSummary(slots);
+  const fitsAnySlotRaw = slots.some((slot) => {
+    const overlapStart = Math.max(slot.startMin, vStart);
+    const overlapEnd = Math.min(slot.endMin, vEnd);
+    return overlapEnd - overlapStart >= visit.durationMin;
+  });
+
+  if (!fitsAnySlotRaw) {
     return compact
-      ? `${helper.name}：稼働時間外`
-      : `「${helper.name}」：稼働時間外です（希望 ${visit.windowStart}〜${visit.windowEnd}・${visit.durationMin}分 に対し、稼働 ${helper.availableStart}〜${helper.availableEnd}）。`;
+      ? `${helper.name}：${slots.length > 1 ? '休憩・中抜けまたは稼働時間外' : '稼働時間外'}`
+      : slots.length > 1
+      ? `「${helper.name}」：休憩・中抜け時間帯と重なるか稼働時間外です（希望 ${visit.windowStart}〜${visit.windowEnd}・${visit.durationMin}分 に対し、稼働 ${slotsLabel}）。`
+      : `「${helper.name}」：稼働時間外です（希望 ${visit.windowStart}〜${visit.windowEnd}・${visit.durationMin}分 に対し、稼働 ${slotsLabel}）。`;
   }
 
   if (visit.location && helper.baseLocation) {
     const solo = estimateTravel(helper.baseLocation, visit.location, helper.travelMode, settings);
-    const soloStart = Math.max(hStart + solo.minutes, vStart);
-    if (soloStart + visit.durationMin > vEnd) {
+    const fitsAnySlotWithTravel = slots.some((slot) => {
+      const soloStart = Math.max(slot.startMin + solo.minutes, vStart);
+      return soloStart + visit.durationMin <= vEnd && soloStart + visit.durationMin <= slot.endMin;
+    });
+    if (!fitsAnySlotWithTravel) {
       return compact
-        ? `${helper.name}：拠点からの移動が間に合わず`
-        : `「${helper.name}」：出発拠点からの移動時間（約${solo.minutes}分）を含めると希望時間（${visit.windowStart}〜${visit.windowEnd}）内に完了できません。`;
-    }
-    if (soloStart + visit.durationMin > hEnd) {
-      return compact
-        ? `${helper.name}：稼働終了に間に合わず`
-        : `「${helper.name}」：出発拠点からの移動時間（約${solo.minutes}分）を含めると稼働終了（${helper.availableEnd}）に間に合いません。`;
+        ? `${helper.name}：移動を含めると枠内に収まらず`
+        : `「${helper.name}」：出発拠点からの移動時間（約${solo.minutes}分）を含めると、希望時間（${visit.windowStart}〜${visit.windowEnd}）または稼働枠（${slotsLabel}）内に完了できません（休憩・中抜け中は移動不可）。`;
     }
   }
 
@@ -489,7 +554,7 @@ function explainHelperConflict(
 
   return compact
     ? `${helper.name}：時間制約で割当不可`
-    : `「${helper.name}」：他の訪問予定と移動時間を合わせると、希望時間内に組み込めませんでした。`;
+    : `「${helper.name}」：他の訪問予定・移動時間・休憩枠を合わせると、希望時間内に組み込めませんでした。`;
 }
 
 function buildSuggestion(visit: Visit, helpers: Helper[], reasons: string[]): string {
@@ -509,6 +574,9 @@ function buildSuggestion(visit: Visit, helpers: Helper[], reasons: string[]): st
   if (joined.includes('お休み')) {
     return 'この日のヘルパー稼働を「出勤」に切り替えるか、別の稼働ヘルパーをご確認ください。';
   }
+  if (joined.includes('休憩・中抜け')) {
+    return '休憩・中抜け時間を避けた希望時間帯に調整するか、稼働枠を変更してください。';
+  }
   if (joined.includes('稼働時間外')) {
     return 'ヘルパーの稼働時間を広げるか、希望時間帯を調整してください。';
   }
@@ -520,7 +588,7 @@ function buildSuggestion(visit: Visit, helpers: Helper[], reasons: string[]): st
 
 /**
  * Generates an optimized daily route plan completely in the browser,
- * respecting working shifts, time windows, required helper, and 4-level compatibility.
+ * respecting multi-slot shifts (mid-day breaks), time windows, required helper, and 4-level compatibility.
  */
 export function computeRoutePlan(
   helpers: Helper[],
@@ -536,13 +604,14 @@ export function computeRoutePlan(
 
   helpers.forEach((h) => {
     if (h.working === false) return;
-    const hStart = parseTimeToMin(h.availableStart);
-    const hEnd = parseTimeToMin(h.availableEnd);
-    if (hStart === null || hEnd === null || hStart >= hEnd) {
-      warnings.push(`「${h.name}」の稼働時間帯が無効なため、ルート候補から除外しました。`);
+    const slotInfo = getValidatedHelperSlots(h);
+    if (!slotInfo.valid) {
+      warnings.push(
+        `「${h.name}」の稼働時間帯が無効なため、ルート候補から除外しました（${slotInfo.errors.join(' ')}）。`
+      );
     } else if (!h.baseLocation) {
       warnings.push(
-        `「${h.name}」の出発拠点ピンが未設定のため、1件目までの移動時間は0分として計算しました。`
+        `「${h.name}」の出発拠点ピンが未設定のため、1件目（および休憩後1件目）までの移動時間は0分として計算しました。`
       );
     }
   });
@@ -580,7 +649,6 @@ export function computeRoutePlan(
     routableVisits.push(visit);
   }
 
-  // Phase 2: Sort by strictness so constrained & avoid-sensitive visits get placed first
   routableVisits.sort((a, b) => {
     const aReq = a.requiredHelperId ? 0 : 1;
     const bReq = b.requiredHelperId ? 0 : 1;
@@ -611,9 +679,10 @@ export function computeRoutePlan(
   const evalMap = new Map<string, SequenceEvaluation>();
 
   helpers.forEach((h) => {
+    const validShift = h.working !== false && getValidatedHelperSlots(h).valid;
     seqMap.set(h.id, []);
     evalMap.set(h.id, {
-      feasible: h.working !== false,
+      feasible: validShift,
       stops: [],
       totalTravelMin: 0,
       totalDistanceKm: 0,
@@ -626,7 +695,6 @@ export function computeRoutePlan(
 
   let pendingUnassignedIds: string[] = [];
 
-  // Best insertion across eligible helpers
   for (const visit of routableVisits) {
     const eligible = eligibleMap.get(visit.id) || [];
     let bestHelper: Helper | null = null;
@@ -674,7 +742,6 @@ export function computeRoutePlan(
     }
   }
 
-  // Helper: 1-move ejection rescue
   const tryEjectionRescue = () => {
     const stillUnassigned: string[] = [];
 
@@ -686,7 +753,6 @@ export function computeRoutePlan(
       const uEligible = eligibleMap.get(uId) || [];
       let rescued = false;
 
-      // Direct retry first (pick best helper respecting compatibility)
       let bestDirectHelper: Helper | null = null;
       let bestDirectIns: InsertionResult | null = null;
       for (const h of uEligible) {
@@ -841,7 +907,6 @@ export function computeRoutePlan(
 
   tryEjectionRescue();
 
-  // Phase 4: Local search (intra-route reorder, inter-route relocate, inter-route swap)
   let passes = 0;
   let improved = true;
 
@@ -851,7 +916,7 @@ export function computeRoutePlan(
 
     // 4a. Intra-route relocate
     for (const helper of helpers) {
-      if (helper.working === false) continue;
+      if (!evalMap.get(helper.id)?.feasible) continue;
       if (Date.now() - startMs >= TIME_LIMIT_MS) break;
       const seq = seqMap.get(helper.id)!;
       if (seq.length < 2) continue;
@@ -897,7 +962,7 @@ export function computeRoutePlan(
 
     // 4b. Inter-route relocate
     for (const hFrom of helpers) {
-      if (hFrom.working === false) continue;
+      if (!evalMap.get(hFrom.id)?.feasible) continue;
       if (Date.now() - startMs >= TIME_LIMIT_MS) break;
       const seqFrom = seqMap.get(hFrom.id)!;
       const evalFrom = evalMap.get(hFrom.id)!;
@@ -921,27 +986,18 @@ export function computeRoutePlan(
           const ins = findBestInsertion(hTo, seqTo, vId, visitMap, safeSettings, evalTo);
           if (!ins) continue;
 
-          const oldAvoid = evalFrom.avoidCount + evalTo.avoidCount;
-          const newAvoid = evalFromWithout.avoidCount + ins.eval.avoidCount;
-          const oldPref = evalFrom.preferredCount + evalTo.preferredCount;
-          const newPref = evalFromWithout.preferredCount + ins.eval.preferredCount;
-          const oldTravel = evalFrom.totalTravelMin + evalTo.totalTravelMin;
-          const newTravel = evalFromWithout.totalTravelMin + ins.eval.totalTravelMin;
-          const oldDist = evalFrom.totalDistanceKm + evalTo.totalDistanceKm;
-          const newDist = evalFromWithout.totalDistanceKm + ins.eval.totalDistanceKm;
-
           if (
             isBetterMetric(
-              newAvoid,
-              newPref,
-              newTravel,
-              newDist,
+              evalFromWithout.avoidCount + ins.eval.avoidCount,
+              evalFromWithout.preferredCount + ins.eval.preferredCount,
+              evalFromWithout.totalTravelMin + ins.eval.totalTravelMin,
+              evalFromWithout.totalDistanceKm + ins.eval.totalDistanceKm,
               0,
               0,
-              oldAvoid,
-              oldPref,
-              oldTravel,
-              oldDist,
+              evalFrom.avoidCount + evalTo.avoidCount,
+              evalFrom.preferredCount + evalTo.preferredCount,
+              evalFrom.totalTravelMin + evalTo.totalTravelMin,
+              evalFrom.totalDistanceKm + evalTo.totalDistanceKm,
               0,
               0,
               0.01
@@ -964,14 +1020,14 @@ export function computeRoutePlan(
     // 4c. Inter-route swap (1-1)
     for (let a = 0; a < helpers.length; a++) {
       const hA = helpers[a];
-      if (hA.working === false) continue;
+      if (!evalMap.get(hA.id)?.feasible) continue;
       if (Date.now() - startMs >= TIME_LIMIT_MS) break;
       const seqA = seqMap.get(hA.id)!;
       const evalA = evalMap.get(hA.id)!;
 
       for (let b = a + 1; b < helpers.length; b++) {
         const hB = helpers[b];
-        if (hB.working === false) continue;
+        if (!evalMap.get(hB.id)?.feasible) continue;
         const seqB = seqMap.get(hB.id)!;
         const evalB = evalMap.get(hB.id)!;
 
@@ -993,27 +1049,18 @@ export function computeRoutePlan(
             const resB = evaluateHelperSequence(hB, candB, visitMap, safeSettings);
             if (!resB.feasible) continue;
 
-            const oldAvoid = evalA.avoidCount + evalB.avoidCount;
-            const newAvoid = resA.avoidCount + resB.avoidCount;
-            const oldPref = evalA.preferredCount + evalB.preferredCount;
-            const newPref = resA.preferredCount + resB.preferredCount;
-            const oldTravel = evalA.totalTravelMin + evalB.totalTravelMin;
-            const newTravel = resA.totalTravelMin + resB.totalTravelMin;
-            const oldDist = evalA.totalDistanceKm + evalB.totalDistanceKm;
-            const newDist = resA.totalDistanceKm + resB.totalDistanceKm;
-
             if (
               isBetterMetric(
-                newAvoid,
-                newPref,
-                newTravel,
-                newDist,
+                resA.avoidCount + resB.avoidCount,
+                resA.preferredCount + resB.preferredCount,
+                resA.totalTravelMin + resB.totalTravelMin,
+                resA.totalDistanceKm + resB.totalDistanceKm,
                 0,
                 0,
-                oldAvoid,
-                oldPref,
-                oldTravel,
-                oldDist,
+                evalA.avoidCount + evalB.avoidCount,
+                evalA.preferredCount + evalB.preferredCount,
+                evalA.totalTravelMin + evalB.totalTravelMin,
+                evalA.totalDistanceKm + evalB.totalDistanceKm,
                 0,
                 0,
                 0.01
@@ -1035,12 +1082,10 @@ export function computeRoutePlan(
     }
   }
 
-  // Final rescue attempt if local search opened a gap
   if (pendingUnassignedIds.length > 0 && Date.now() - startMs < TIME_LIMIT_MS) {
     tryEjectionRescue();
   }
 
-  // Phase 5: Explain remaining unassigned visits
   for (const uId of pendingUnassignedIds) {
     const visit = visitMap.get(uId);
     if (!visit) continue;
@@ -1062,7 +1107,6 @@ export function computeRoutePlan(
     });
   }
 
-  // Build final routes and attach explanation notes on △ (avoid) stops
   let avoidAssignedCount = 0;
   let preferredAssignedCount = 0;
 

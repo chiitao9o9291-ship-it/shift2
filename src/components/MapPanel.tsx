@@ -34,7 +34,7 @@ interface MapPanelProps {
   helpers: Helper[];
   visits: Visit[];
   routeResult: RoutePlanResult | null;
-  activeTab: 'helpers' | 'visits' | 'results';
+  activeTab: 'helpers' | 'visits' | 'results' | 'map';
   selectedVisitId: string | null;
   selectedHelperFilter: string | null;
   onSelectHelperFilter: (helperId: string | null) => void;
@@ -174,7 +174,7 @@ export function MapPanel({
     });
   }, [interactive]);
 
-  // Invalidate map size when toggling fullscreen or pin pick mode
+  // Invalidate map size when toggling fullscreen, pin pick mode, or mobile 'map' tab
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -182,10 +182,13 @@ export function MapPanel({
       map.invalidateSize({ animate: false });
       if (pinPickTarget && initialPickLocation) {
         map.panTo([initialPickLocation.lat, initialPickLocation.lng], { animate: true });
+      } else if (activeTab === 'map') {
+        fitAllPoints();
       }
-    }, 60);
+    }, 80);
     return () => window.clearTimeout(id);
-  }, [showFullscreen, pinPickTarget, initialPickLocation]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showFullscreen, pinPickTarget, initialPickLocation, activeTab]);
 
   // Handle map tap for pin picking
   useEffect(() => {
@@ -263,7 +266,9 @@ export function MapPanel({
         if (!helper) continue;
         if (selectedHelperFilter && selectedHelperFilter !== helper.id) continue;
 
-        const stopCoords: [number, number][] = [];
+        const segments: [number, number][][] = [];
+        let currentSegment: [number, number][] = [];
+
         route.stops.forEach((stop) => {
           const visit = visitMap.get(stop.visitId);
           if (!visit || !visit.location) return;
@@ -273,30 +278,39 @@ export function MapPanel({
             startMin: stop.serviceStartMin,
             endMin: stop.serviceEndMin,
           });
-          stopCoords.push([visit.location.lat, visit.location.lng]);
+          if (stop.afterBreak && currentSegment.length > 0) {
+            segments.push(currentSegment);
+            currentSegment = [];
+          }
+          currentSegment.push([visit.location.lat, visit.location.lng]);
         });
+        if (currentSegment.length > 0) {
+          segments.push(currentSegment);
+        }
 
-        // Base -> first stop (dashed line)
-        if (helper.baseLocation && stopCoords.length > 0) {
-          L.polyline(
-            [[helper.baseLocation.lat, helper.baseLocation.lng], stopCoords[0]],
-            {
+        segments.forEach((segCoords) => {
+          // Base -> first stop of segment (dashed line)
+          if (helper.baseLocation && segCoords.length > 0) {
+            L.polyline(
+              [[helper.baseLocation.lat, helper.baseLocation.lng], segCoords[0]],
+              {
+                color: helper.color,
+                weight: 3.5,
+                opacity: 0.78,
+                dashArray: '7, 7',
+              }
+            ).addTo(group);
+          }
+
+          // Between visits inside same shift slot (solid line)
+          if (segCoords.length >= 2) {
+            L.polyline(segCoords, {
               color: helper.color,
-              weight: 3.5,
-              opacity: 0.78,
-              dashArray: '7, 7',
-            }
-          ).addTo(group);
-        }
-
-        // Between visits (solid line)
-        if (stopCoords.length >= 2) {
-          L.polyline(stopCoords, {
-            color: helper.color,
-            weight: 4.5,
-            opacity: 0.9,
-          }).addTo(group);
-        }
+              weight: 4.5,
+              opacity: 0.9,
+            }).addTo(group);
+          }
+        });
       }
     }
 

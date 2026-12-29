@@ -24,19 +24,44 @@ export interface LatLng {
   lng: number;
 }
 
+export interface TimeSlot {
+  start: string; // HH:MM
+  end: string;   // HH:MM
+}
+
+/**
+ * Reusable saved departure base preset ("よく使う拠点リスト").
+ */
+export interface BaseLocationMaster {
+  id: string;
+  name: string;
+  location: LatLng;
+}
+
 /**
  * Resolved helper view for a specific date (used by router & map).
  */
 export interface Helper {
   id: string;
   name: string;
-  availableStart: string; // HH:MM
-  availableEnd: string;   // HH:MM
+  availableStart: string; // HH:MM (first slot start)
+  availableEnd: string;   // HH:MM (last slot end)
+  timeSlots?: TimeSlot[]; // multi-slot shift windows (e.g. morning + afternoon)
   travelMode: TravelMode;
+  basePresetId?: string | null;
   baseLocation: LatLng | null;
   baseLabel?: string;
   color: string;
   working?: boolean;
+}
+
+export function getHelperTimeSlots(
+  helper: Pick<Helper, 'timeSlots' | 'availableStart' | 'availableEnd'>
+): TimeSlot[] {
+  if (Array.isArray(helper.timeSlots) && helper.timeSlots.length > 0) {
+    return helper.timeSlots;
+  }
+  return [{ start: helper.availableStart, end: helper.availableEnd }];
 }
 
 /**
@@ -74,7 +99,9 @@ export interface HelperMaster {
   name: string;
   defaultAvailableStart: string; // HH:MM
   defaultAvailableEnd: string;   // HH:MM
+  defaultTimeSlots: TimeSlot[];
   travelMode: TravelMode;
+  basePresetId?: string | null;
   baseLocation: LatLng | null;
   baseLabel?: string;
   color: string;
@@ -93,13 +120,14 @@ export interface ClientMaster {
 }
 
 /**
- * Per-date helper shift override.
+ * Per-date helper shift override (supports multiple slots for breaks/split shifts).
  */
 export interface DailyHelperShift {
   helperId: string;
   working: boolean;
-  availableStart: string; // HH:MM
-  availableEnd: string;   // HH:MM
+  availableStart: string; // HH:MM (first slot start)
+  availableEnd: string;   // HH:MM (last slot end)
+  timeSlots: TimeSlot[];
 }
 
 /**
@@ -147,6 +175,10 @@ export interface RouteStop {
   fromBase: boolean;
   compatibility?: CompatibilityLevel;
   compatibilityNote?: string;
+  slotIndex?: number;
+  afterBreak?: boolean;
+  breakStartMin?: number;
+  breakEndMin?: number;
 }
 
 export interface HelperRoute {
@@ -193,8 +225,9 @@ export interface ParsedVisitDraft {
 }
 
 export interface AppState {
-  version: 2;
+  version: 3;
   selectedDate: string;
+  bases: BaseLocationMaster[];
   helpers: HelperMaster[];
   clients: ClientMaster[];
   days: Record<string, DailyPlan>;
@@ -204,9 +237,10 @@ export interface AppState {
 export type PinPickTarget =
   | { kind: 'helper-base'; helperId?: string; label: string }
   | { kind: 'visit-location'; visitId?: string; clientId?: string; label: string }
+  | { kind: 'base-preset'; baseId?: string; label: string }
   | null;
 
-export type ActiveTab = 'helpers' | 'visits' | 'results';
+export type ActiveTab = 'helpers' | 'visits' | 'results' | 'map';
 
 export const DEFAULT_SETTINGS: TravelSettings = {
   speedsKmh: {

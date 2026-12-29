@@ -2,18 +2,23 @@ import { useEffect, useState } from 'react';
 import {
   HELPER_COLORS,
   TRAVEL_MODE_LABELS,
+  getHelperTimeSlots,
+  type BaseLocationMaster,
   type DailyHelperShift,
   type Helper,
   type HelperMaster,
   type LatLng,
+  type TimeSlot,
   type TravelMode,
 } from '../types/domain';
 import { formatJapaneseDate } from '../lib/date';
-import { parseTimeToMin } from '../lib/time';
+import { formatTimeSlotsSummary, validateTimeSlots } from '../lib/time';
 import {
   IconBicycle,
   IconCar,
   IconCheck,
+  IconChevronDown,
+  IconChevronUp,
   IconDemo,
   IconEdit,
   IconHome,
@@ -27,6 +32,7 @@ import {
 
 interface HelperTabProps {
   selectedDate: string;
+  bases: BaseLocationMaster[];
   helperMasters: HelperMaster[];
   dayHelpers: Helper[];
   pendingPickedLoc: { token: number; location: LatLng } | null;
@@ -34,6 +40,7 @@ interface HelperTabProps {
   onSaveHelper: (helper: HelperMaster) => void;
   onUpdateDailyShift: (helperId: string, shift: DailyHelperShift) => void;
   onRequestDeleteHelper: (helper: HelperMaster) => void;
+  onOpenBases: () => void;
   onStartPinPick: (
     label: string,
     helperId: string | undefined,
@@ -43,14 +50,131 @@ interface HelperTabProps {
   onRequestLoadDummy: () => void;
 }
 
-function ModeIcon({ mode }: { mode: TravelMode }) {
-  if (mode === 'walk') return <IconWalk size={18} />;
-  if (mode === 'bicycle') return <IconBicycle size={18} />;
-  return <IconCar size={18} />;
+function ModeIcon({ mode, size = 15 }: { mode: TravelMode; size?: number }) {
+  if (mode === 'walk') return <IconWalk size={size} />;
+  if (mode === 'bicycle') return <IconBicycle size={size} />;
+  return <IconCar size={size} />;
+}
+
+interface DailyShiftEditorProps {
+  helperName: string;
+  initialSlots: TimeSlot[];
+  onApply: (sortedSlots: TimeSlot[]) => void;
+  onCancel: () => void;
+}
+
+function DailyShiftEditor({ helperName, initialSlots, onApply, onCancel }: DailyShiftEditorProps) {
+  const [slots, setSlots] = useState<TimeSlot[]>(() =>
+    initialSlots.length > 0 ? initialSlots.map((s) => ({ ...s })) : [{ start: '09:00', end: '17:00' }]
+  );
+
+  useEffect(() => {
+    setSlots(
+      initialSlots.length > 0
+        ? initialSlots.map((s) => ({ ...s }))
+        : [{ start: '09:00', end: '17:00' }]
+    );
+  }, [initialSlots]);
+
+  const check = validateTimeSlots(slots);
+
+  const updateSlot = (idx: number, field: 'start' | 'end', val: string) => {
+    setSlots((prev) => prev.map((s, i) => (i === idx ? { ...s, [field]: val } : s)));
+  };
+
+  const addSlot = () => {
+    const last = slots[slots.length - 1];
+    const suggestedStart = last?.end && last.end < '16:00' ? '13:00' : '14:00';
+    const suggestedEnd = suggestedStart < '17:00' ? '17:00' : '18:00';
+    setSlots((prev) => [...prev, { start: suggestedStart, end: suggestedEnd }]);
+  };
+
+  const removeSlot = (idx: number) => {
+    if (slots.length <= 1) return;
+    setSlots((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  return (
+    <div className="shift-editor-panel">
+      <div className="shift-slots-list">
+        {slots.map((slot, idx) => (
+          <div key={idx} className="shift-slot-row">
+            <span className="slot-tag tabular">枠{idx + 1}</span>
+            <input
+              id={`shift-slot-${idx}-start`}
+              aria-label={`${helperName}の枠${idx + 1}開始時刻`}
+              className="input tabular shift-time-input"
+              type="time"
+              value={slot.start}
+              onChange={(e) => updateSlot(idx, 'start', e.target.value)}
+            />
+            <span className="slot-tilde">〜</span>
+            <input
+              id={`shift-slot-${idx}-end`}
+              aria-label={`${helperName}の枠${idx + 1}終了時刻`}
+              className="input tabular shift-time-input"
+              type="time"
+              value={slot.end}
+              onChange={(e) => updateSlot(idx, 'end', e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-danger-outline btn-sm shift-del-btn"
+              disabled={slots.length <= 1}
+              onClick={() => removeSlot(idx)}
+              aria-label={`枠${idx + 1}を削除`}
+              title={slots.length <= 1 ? '最低1枠は必要です' : 'この枠を削除'}
+            >
+              <IconTrash size={13} />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      {!check.valid && (
+        <ul className="form-error shift-error-list" role="alert">
+          {check.errors.map((err, i) => (
+            <li key={i}>{err}</li>
+          ))}
+        </ul>
+      )}
+
+      <div className="shift-editor-actions">
+        <button
+          type="button"
+          className="btn btn-soft btn-sm"
+          onClick={addSlot}
+        >
+          <IconPlus size={13} />
+          <span>時間帯を追加</span>
+        </button>
+        <div style={{ display: 'flex', gap: '6px' }}>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onCancel}>
+            戻す
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={!check.valid}
+            onClick={() => {
+              if (check.valid) onApply(check.sorted);
+            }}
+          >
+            <IconCheck size={14} />
+            <span>この日に反映</span>
+          </button>
+        </div>
+      </div>
+      <span className="form-hint">
+        ※枠と枠の間（中抜け・休憩）には訪問や移動が入りません。
+      </span>
+    </div>
+  );
 }
 
 export function HelperTab({
   selectedDate,
+  bases,
   helperMasters,
   dayHelpers,
   pendingPickedLoc,
@@ -58,21 +182,27 @@ export function HelperTab({
   onSaveHelper,
   onUpdateDailyShift,
   onRequestDeleteHelper,
+  onOpenBases,
   onStartPinPick,
   onRequestLoadDummy,
 }: HelperTabProps) {
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [expandedHelperId, setExpandedHelperId] = useState<string | null>(null);
+
   const [name, setName] = useState('');
-  const [defaultAvailableStart, setDefaultAvailableStart] = useState('09:00');
-  const [defaultAvailableEnd, setDefaultAvailableEnd] = useState('17:00');
+  const [defaultTimeSlots, setDefaultTimeSlots] = useState<TimeSlot[]>([
+    { start: '09:00', end: '17:00' },
+  ]);
   const [travelMode, setTravelMode] = useState<TravelMode>('bicycle');
+  const [basePresetId, setBasePresetId] = useState<string>('');
   const [baseLocation, setBaseLocation] = useState<LatLng | null>(null);
   const [baseLabel, setBaseLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (pendingPickedLoc && formOpen) {
+      setBasePresetId('');
       setBaseLocation(pendingPickedLoc.location);
       onConsumePickedLoc();
     }
@@ -81,9 +211,9 @@ export function HelperTab({
   const openNewForm = () => {
     setEditingId(null);
     setName('');
-    setDefaultAvailableStart('09:00');
-    setDefaultAvailableEnd('17:00');
+    setDefaultTimeSlots([{ start: '09:00', end: '17:00' }]);
     setTravelMode('bicycle');
+    setBasePresetId('');
     setBaseLocation(null);
     setBaseLabel('');
     setError(null);
@@ -93,9 +223,13 @@ export function HelperTab({
   const openEditForm = (helper: HelperMaster) => {
     setEditingId(helper.id);
     setName(helper.name);
-    setDefaultAvailableStart(helper.defaultAvailableStart);
-    setDefaultAvailableEnd(helper.defaultAvailableEnd);
+    const slots =
+      helper.defaultTimeSlots && helper.defaultTimeSlots.length > 0
+        ? helper.defaultTimeSlots.map((s) => ({ ...s }))
+        : [{ start: helper.defaultAvailableStart, end: helper.defaultAvailableEnd }];
+    setDefaultTimeSlots(slots);
     setTravelMode(helper.travelMode);
+    setBasePresetId(helper.basePresetId || '');
     setBaseLocation(helper.baseLocation);
     setBaseLabel(helper.baseLabel || '');
     setError(null);
@@ -108,6 +242,16 @@ export function HelperTab({
     setError(null);
   };
 
+  const handleSelectBasePreset = (val: string) => {
+    setBasePresetId(val);
+    if (!val) return;
+    const found = bases.find((b) => b.id === val);
+    if (found) {
+      setBaseLocation(found.location);
+      setBaseLabel(found.name);
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = name.trim();
@@ -115,26 +259,25 @@ export function HelperTab({
       setError('ヘルパーの名前または記号を入力してください。');
       return;
     }
-    const startMin = parseTimeToMin(defaultAvailableStart);
-    const endMin = parseTimeToMin(defaultAvailableEnd);
-    if (startMin === null || endMin === null) {
-      setError('標準の稼働時間帯を正しく入力してください。');
-      return;
-    }
-    if (startMin >= endMin) {
-      setError('稼働終了時刻は開始時刻より後にしてください。');
+
+    const slotCheck = validateTimeSlots(defaultTimeSlots);
+    if (!slotCheck.valid) {
+      setError(slotCheck.errors.join(' '));
       return;
     }
 
+    const matchedPreset = basePresetId ? bases.find((b) => b.id === basePresetId) : undefined;
     const existing = editingId ? helperMasters.find((h) => h.id === editingId) : undefined;
     const saved: HelperMaster = {
       id: existing ? existing.id : `helper_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: trimmedName,
-      defaultAvailableStart,
-      defaultAvailableEnd,
+      defaultAvailableStart: slotCheck.sorted[0].start,
+      defaultAvailableEnd: slotCheck.sorted[slotCheck.sorted.length - 1].end,
+      defaultTimeSlots: slotCheck.sorted,
       travelMode,
-      baseLocation,
-      baseLabel: baseLabel.trim(),
+      basePresetId: matchedPreset ? matchedPreset.id : null,
+      baseLocation: matchedPreset ? matchedPreset.location : baseLocation,
+      baseLabel: matchedPreset ? matchedPreset.name : baseLabel.trim(),
       color: existing ? existing.color : HELPER_COLORS[helperMasters.length % HELPER_COLORS.length],
     };
     onSaveHelper(saved);
@@ -145,28 +288,40 @@ export function HelperTab({
   const dateLabel = formatJapaneseDate(selectedDate);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      <div className="section-header">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      <div className="section-header compact-section-header">
         <h2 className="section-title">
-          {dateLabel} の稼働（{workingCount} / {helperMasters.length}名）
+          稼働 {workingCount} / {helperMasters.length}名
+          <span className="section-date-sub">（{dateLabel}）</span>
         </h2>
         {!formOpen && (
-          <button
-            id="btn-add-helper"
-            type="button"
-            className="btn btn-soft btn-sm"
-            onClick={openNewForm}
-          >
-            <IconPlus size={15} />
-            <span>ヘルパーを追加</span>
-          </button>
+          <div className="section-actions">
+            <button
+              id="btn-manage-bases-inline"
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onOpenBases}
+            >
+              <IconHome size={14} />
+              <span>拠点</span>
+            </button>
+            <button
+              id="btn-add-helper"
+              type="button"
+              className="btn btn-soft btn-sm"
+              onClick={openNewForm}
+            >
+              <IconPlus size={14} />
+              <span>追加</span>
+            </button>
+          </div>
         )}
       </div>
 
       {formOpen && (
         <form className="form-card" onSubmit={handleSubmit} noValidate>
           <h3 className="form-title">
-            <IconUsers size={17} />
+            <IconUsers size={16} />
             <span>{editingId ? 'ヘルパー共通情報を編集' : 'ヘルパーを新規登録'}</span>
           </h3>
 
@@ -190,25 +345,60 @@ export function HelperTab({
           </div>
 
           <div className="form-field">
-            <span className="form-label">標準の稼働時間帯（他の日の初期値）</span>
-            <div className="time-range-row">
-              <input
-                id="helper-start-input"
-                aria-label="標準の稼働開始時刻"
-                className="input tabular"
-                type="time"
-                value={defaultAvailableStart}
-                onChange={(e) => setDefaultAvailableStart(e.target.value)}
-              />
-              <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>〜</span>
-              <input
-                id="helper-end-input"
-                aria-label="標準の稼働終了時刻"
-                className="input tabular"
-                type="time"
-                value={defaultAvailableEnd}
-                onChange={(e) => setDefaultAvailableEnd(e.target.value)}
-              />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="form-label">標準の稼働時間帯（中抜け複数枠可）</span>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                style={{ minHeight: '30px', padding: '2px 8px', fontSize: '0.75rem' }}
+                onClick={() =>
+                  setDefaultTimeSlots((prev) => [...prev, { start: '13:00', end: '17:00' }])
+                }
+              >
+                <IconPlus size={12} />
+                <span>枠を追加</span>
+              </button>
+            </div>
+            <div className="shift-slots-list">
+              {defaultTimeSlots.map((slot, idx) => (
+                <div key={idx} className="shift-slot-row">
+                  <span className="slot-tag tabular">枠{idx + 1}</span>
+                  <input
+                    aria-label={`標準稼働枠${idx + 1}開始時刻`}
+                    className="input tabular shift-time-input"
+                    type="time"
+                    value={slot.start}
+                    onChange={(e) =>
+                      setDefaultTimeSlots((prev) =>
+                        prev.map((s, i) => (i === idx ? { ...s, start: e.target.value } : s))
+                      )
+                    }
+                  />
+                  <span className="slot-tilde">〜</span>
+                  <input
+                    aria-label={`標準稼働枠${idx + 1}終了時刻`}
+                    className="input tabular shift-time-input"
+                    type="time"
+                    value={slot.end}
+                    onChange={(e) =>
+                      setDefaultTimeSlots((prev) =>
+                        prev.map((s, i) => (i === idx ? { ...s, end: e.target.value } : s))
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-danger-outline btn-sm shift-del-btn"
+                    disabled={defaultTimeSlots.length <= 1}
+                    onClick={() =>
+                      setDefaultTimeSlots((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    aria-label={`標準枠${idx + 1}を削除`}
+                  >
+                    <IconTrash size={13} />
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -224,7 +414,7 @@ export function HelperTab({
                   className={`mode-btn${travelMode === mode ? ' active' : ''}`}
                   onClick={() => setTravelMode(mode)}
                 >
-                  <ModeIcon mode={mode} />
+                  <ModeIcon mode={mode} size={18} />
                   <span>{TRAVEL_MODE_LABELS[mode]}</span>
                 </button>
               ))}
@@ -232,56 +422,84 @@ export function HelperTab({
           </div>
 
           <div className="form-field">
-            <span className="form-label">出発拠点（共通・地図ピン）</span>
-            <div className="pin-box">
-              <div className="pin-status-row">
-                {baseLocation ? (
-                  <span className="badge badge-safe">
-                    <IconCheck size={12} />
-                    <span>設定済み</span>
-                  </span>
-                ) : (
-                  <span className="badge badge-warn">
-                    <IconPin size={12} />
-                    <span>未設定（1件目までの移動が0分になります）</span>
-                  </span>
-                )}
-                {baseLocation && (
-                  <span className="form-hint tabular">
-                    {baseLocation.lat.toFixed(4)}, {baseLocation.lng.toFixed(4)}
-                  </span>
-                )}
-              </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <label htmlFor="helper-base-preset" className="form-label">
+                出発拠点（共通）
+              </label>
               <button
-                id="btn-pick-helper-base"
                 type="button"
-                className="btn btn-secondary btn-block"
-                onClick={() =>
-                  onStartPinPick(
-                    name.trim() || 'ヘルパーの出発拠点',
-                    editingId || undefined,
-                    baseLocation,
-                    true
-                  )
-                }
+                className="btn btn-ghost btn-sm"
+                style={{ minHeight: '28px', padding: '2px 6px', fontSize: '0.76rem', color: 'var(--primary)' }}
+                onClick={onOpenBases}
               >
-                <IconPin size={16} />
-                <span>
-                  {baseLocation
-                    ? '地図上で出発拠点を変更する'
-                    : '地図をタップして出発拠点を設定'}
-                </span>
+                拠点リスト管理
               </button>
-              <input
-                id="helper-base-label"
-                className="input"
-                type="text"
-                placeholder="拠点メモ（任意・例：北口ステーション）"
-                value={baseLabel}
-                onChange={(e) => setBaseLabel(e.target.value)}
-                maxLength={50}
-              />
             </div>
+            <select
+              id="helper-base-preset"
+              className="select"
+              value={basePresetId}
+              onChange={(e) => handleSelectBasePreset(e.target.value)}
+            >
+              <option value="">個別に地図ピンを設定する</option>
+              {bases.map((b) => (
+                <option key={b.id} value={b.id}>
+                  拠点：{b.name}
+                </option>
+              ))}
+            </select>
+
+            {!basePresetId && (
+              <div className="pin-box">
+                <div className="pin-status-row">
+                  {baseLocation ? (
+                    <span className="badge badge-safe">
+                      <IconCheck size={12} />
+                      <span>設定済み</span>
+                    </span>
+                  ) : (
+                    <span className="badge badge-warn">
+                      <IconPin size={12} />
+                      <span>未設定（移動0分で計算）</span>
+                    </span>
+                  )}
+                  {baseLocation && (
+                    <span className="form-hint tabular">
+                      {baseLocation.lat.toFixed(4)}, {baseLocation.lng.toFixed(4)}
+                    </span>
+                  )}
+                </div>
+                <button
+                  id="btn-pick-helper-base"
+                  type="button"
+                  className="btn btn-secondary btn-block"
+                  onClick={() =>
+                    onStartPinPick(
+                      name.trim() || 'ヘルパーの出発拠点',
+                      editingId || undefined,
+                      baseLocation,
+                      true
+                    )
+                  }
+                >
+                  <IconPin size={16} />
+                  <span>
+                    {baseLocation
+                      ? '地図上で出発拠点を変更する'
+                      : '地図をタップして出発拠点を設定'}
+                  </span>
+                </button>
+                <input
+                  id="helper-base-label"
+                  className="input"
+                  type="text"
+                  placeholder="拠点メモ（任意・例：北口ステーション）"
+                  value={baseLabel}
+                  onChange={(e) => setBaseLabel(e.target.value)}
+                  maxLength={50}
+                />
+              </div>
+            )}
           </div>
 
           {error && (
@@ -309,70 +527,83 @@ export function HelperTab({
           </span>
           <p className="empty-title">ヘルパーがまだ登録されていません</p>
           <p className="empty-desc">
-            担当ヘルパーの基本情報（移動手段・出発拠点）を登録すると、全日付で共通利用できます。まずはダミーデータで試すこともできます。
+            担当ヘルパーを登録するか、右上の「メニュー」または下のボタンからダミーデータを読み込んで試せます。
           </p>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'center' }}>
             <button type="button" className="btn btn-primary" onClick={openNewForm}>
               <IconPlus size={16} />
-              <span>最初のヘルパーを登録</span>
+              <span>ヘルパーを登録</span>
             </button>
             <button type="button" className="btn btn-secondary" onClick={onRequestLoadDummy}>
               <IconDemo size={16} />
-              <span>ダミーデータを試す</span>
+              <span>ダミー読込</span>
             </button>
           </div>
         </div>
       ) : (
-        <div className="entity-list">
+        <div className="entity-list compact-list">
           {helperMasters.map((master) => {
             const resolved = dayHelpers.find((h) => h.id === master.id);
             const isWorking = resolved ? resolved.working !== false : true;
-            const availStart = resolved ? resolved.availableStart : master.defaultAvailableStart;
-            const availEnd = resolved ? resolved.availableEnd : master.defaultAvailableEnd;
+            const currentSlots = resolved
+              ? getHelperTimeSlots(resolved)
+              : master.defaultTimeSlots;
+            const isExpanded = expandedHelperId === master.id;
+            const baseName = resolved?.baseLabel || '';
+            const hasBase = Boolean(resolved?.baseLocation);
 
             return (
               <article
                 key={master.id}
-                className={`entity-card${!isWorking ? ' entity-card-off' : ''}`}
+                className={`compact-helper-card${!isWorking ? ' entity-card-off' : ''}`}
               >
-                <div className="entity-card-top">
-                  <div className="entity-title-row">
-                    <span className="color-dot" style={{ background: master.color }} />
-                    <span className="entity-name">{master.name}</span>
-                    <span className="badge badge-neutral">
-                      <ModeIcon mode={master.travelMode} />
-                      <span>{TRAVEL_MODE_LABELS[master.travelMode]}</span>
-                    </span>
+                <div className="compact-helper-row">
+                  <div className="compact-helper-info">
+                    <div className="compact-helper-title-line">
+                      <span className="color-dot" style={{ background: master.color }} />
+                      <strong className="compact-card-title">{master.name}</strong>
+                      <span className="badge badge-neutral compact-badge">
+                        <ModeIcon mode={master.travelMode} size={13} />
+                        <span>{TRAVEL_MODE_LABELS[master.travelMode]}</span>
+                      </span>
+                      {!hasBase && (
+                        <button
+                          type="button"
+                          className="badge badge-warn compact-badge"
+                          style={{ border: '1px solid var(--warn-border)', cursor: 'pointer' }}
+                          onClick={() =>
+                            onStartPinPick(master.name + ' の出発拠点', master.id, null, false)
+                          }
+                        >
+                          拠点未設定
+                        </button>
+                      )}
+                    </div>
+                    <div className="compact-helper-meta tabular">
+                      {isWorking ? (
+                        <span className="shift-summary-text">
+                          {formatTimeSlotsSummary(currentSlots)}
+                          {currentSlots.length > 1 && (
+                            <span className="badge badge-primary compact-badge" style={{ marginLeft: '5px' }}>
+                              {currentSlots.length}枠
+                            </span>
+                          )}
+                        </span>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>
+                          この日は休み
+                        </span>
+                      )}
+                      {baseName && <span className="compact-base-name">{baseName}</span>}
+                    </div>
                   </div>
-                  {master.baseLocation ? (
-                    <span className="badge badge-safe">
-                      <IconHome size={12} />
-                      <span>拠点設定済</span>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="pin-missing-btn"
-                      onClick={() =>
-                        onStartPinPick(master.name + ' の出発拠点', master.id, null, false)
-                      }
+
+                  <div className="compact-helper-controls">
+                    <div
+                      className="shift-toggle-group compact-toggle"
+                      role="group"
+                      aria-label={`${master.name}の出勤設定`}
                     >
-                      <IconPin size={13} />
-                      <span>拠点未設定・地図で置く</span>
-                    </button>
-                  )}
-                </div>
-
-                {master.baseLabel && (
-                  <div className="entity-meta">
-                    <span>拠点：{master.baseLabel}</span>
-                  </div>
-                )}
-
-                <div className="day-shift-box">
-                  <div className="day-shift-head">
-                    <span className="day-shift-label">{dateLabel} のシフト</span>
-                    <div className="shift-toggle-group" role="group" aria-label={`${master.name}の出勤設定`}>
                       <button
                         id={`shift-work-${master.id}`}
                         type="button"
@@ -381,8 +612,11 @@ export function HelperTab({
                           onUpdateDailyShift(master.id, {
                             helperId: master.id,
                             working: true,
-                            availableStart: availStart,
-                            availableEnd: availEnd,
+                            availableStart: currentSlots[0]?.start ?? master.defaultAvailableStart,
+                            availableEnd:
+                              currentSlots[currentSlots.length - 1]?.end ??
+                              master.defaultAvailableEnd,
+                            timeSlots: currentSlots,
                           })
                         }
                       >
@@ -396,75 +630,70 @@ export function HelperTab({
                           onUpdateDailyShift(master.id, {
                             helperId: master.id,
                             working: false,
-                            availableStart: availStart,
-                            availableEnd: availEnd,
+                            availableStart: currentSlots[0]?.start ?? master.defaultAvailableStart,
+                            availableEnd:
+                              currentSlots[currentSlots.length - 1]?.end ??
+                              master.defaultAvailableEnd,
+                            timeSlots: currentSlots,
                           })
                         }
                       >
                         休み
                       </button>
                     </div>
+                    <button
+                      id={`btn-expand-helper-${master.id}`}
+                      type="button"
+                      className="btn btn-secondary btn-sm compact-icon-btn"
+                      onClick={() => setExpandedHelperId(isExpanded ? null : master.id)}
+                      aria-expanded={isExpanded}
+                      title="シフト枠調整・詳細"
+                    >
+                      <span>{isExpanded ? '閉じる' : '調整'}</span>
+                      {isExpanded ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
+                    </button>
                   </div>
+                </div>
 
-                  {isWorking ? (
-                    <div className="time-range-row">
-                      <input
-                        aria-label={`${master.name}の稼働開始時刻`}
-                        className="input tabular"
-                        style={{ minHeight: '38px', padding: '4px 8px' }}
-                        type="time"
-                        value={availStart}
-                        onChange={(e) =>
+                {isExpanded && (
+                  <div className="compact-helper-expand">
+                    {isWorking && (
+                      <DailyShiftEditor
+                        helperName={master.name}
+                        initialSlots={currentSlots}
+                        onApply={(sorted) => {
                           onUpdateDailyShift(master.id, {
                             helperId: master.id,
                             working: true,
-                            availableStart: e.target.value,
-                            availableEnd: availEnd,
-                          })
-                        }
+                            availableStart: sorted[0].start,
+                            availableEnd: sorted[sorted.length - 1].end,
+                            timeSlots: sorted,
+                          });
+                          setExpandedHelperId(null);
+                        }}
+                        onCancel={() => setExpandedHelperId(null)}
                       />
-                      <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>〜</span>
-                      <input
-                        aria-label={`${master.name}の稼働終了時刻`}
-                        className="input tabular"
-                        style={{ minHeight: '38px', padding: '4px 8px' }}
-                        type="time"
-                        value={availEnd}
-                        onChange={(e) =>
-                          onUpdateDailyShift(master.id, {
-                            helperId: master.id,
-                            working: true,
-                            availableStart: availStart,
-                            availableEnd: e.target.value,
-                          })
-                        }
-                      />
+                    )}
+                    <div className="compact-expand-footer">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => openEditForm(master)}
+                      >
+                        <IconEdit size={13} />
+                        <span>共通情報を編集</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger-outline btn-sm"
+                        onClick={() => onRequestDeleteHelper(master)}
+                      >
+                        <IconTrash size={13} />
+                        <span>削除</span>
+                      </button>
                     </div>
-                  ) : (
-                    <span className="form-hint">
-                      この日はお休みのため、ルート割り当て対象外です。
-                    </span>
-                  )}
-                </div>
-
-                <div className="entity-actions">
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => openEditForm(master)}
-                  >
-                    <IconEdit size={14} />
-                    <span>共通情報を編集</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger-outline btn-sm"
-                    onClick={() => onRequestDeleteHelper(master)}
-                  >
-                    <IconTrash size={14} />
-                    <span>削除</span>
-                  </button>
-                </div>
+                  </div>
+                )}
               </article>
             );
           })}

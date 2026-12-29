@@ -2,6 +2,7 @@ import {
   DEFAULT_SETTINGS,
   HELPER_COLORS,
   type AppState,
+  type BaseLocationMaster,
   type ClientMaster,
   type CompatibilityLevel,
   type DailyHelperShift,
@@ -10,18 +11,21 @@ import {
   type HelperMaster,
   type LatLng,
   type RoutePlanResult,
+  type TimeSlot,
   type TravelMode,
   type TravelSettings,
 } from '../types/domain';
 import { sanitizeSettings } from './distance';
 import { getTodayDateKey, parseDateKey } from './date';
+import { parseTimeToMin } from './time';
 
 export const STORAGE_KEY = 'shift2_helper_route_planner_v1';
 
 export function createEmptyState(todayKey: string = getTodayDateKey()): AppState {
   return {
-    version: 2,
+    version: 3,
     selectedDate: parseDateKey(todayKey) ? todayKey : getTodayDateKey(),
+    bases: [],
     helpers: [],
     clients: [],
     days: {},
@@ -56,6 +60,46 @@ function isCompatibilityLevel(val: unknown): val is CompatibilityLevel {
   return val === 'preferred' || val === 'normal' || val === 'avoid' || val === 'ng';
 }
 
+function sanitizeTimeSlots(
+  rawSlots: unknown,
+  fallbackStart: string,
+  fallbackEnd: string
+): TimeSlot[] {
+  if (Array.isArray(rawSlots)) {
+    const cleaned: TimeSlot[] = [];
+    for (const item of rawSlots) {
+      if (!item || typeof item !== 'object') continue;
+      const s = item as Record<string, unknown>;
+      if (typeof s.start === 'string' && typeof s.end === 'string') {
+        const sm = parseTimeToMin(s.start);
+        const em = parseTimeToMin(s.end);
+        if (sm !== null && em !== null && sm < em) {
+          cleaned.push({ start: s.start, end: s.end });
+        }
+      }
+    }
+    if (cleaned.length > 0) {
+      cleaned.sort(
+        (a, b) => (parseTimeToMin(a.start) ?? 0) - (parseTimeToMin(b.start) ?? 0)
+      );
+      return cleaned;
+    }
+  }
+  return [{ start: fallbackStart, end: fallbackEnd }];
+}
+
+function sanitizeBaseLocation(raw: unknown, idx: number): BaseLocationMaster | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
+  if (!isValidLatLng(obj.location)) return null;
+  return {
+    id: obj.id,
+    name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : `拠点${idx + 1}`,
+    location: obj.location,
+  };
+}
+
 function sanitizeCompatibilityMap(
   raw: unknown,
   validHelperIds: Set<string>,
@@ -73,30 +117,47 @@ function sanitizeCompatibilityMap(
   return result;
 }
 
-function sanitizeHelperMaster(raw: unknown, idx: number): HelperMaster | null {
+function sanitizeHelperMaster(
+  raw: unknown,
+  idx: number,
+  validBaseIds: Set<string>
+): HelperMaster | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
 
-  const start =
+  const fallbackStart =
     typeof obj.defaultAvailableStart === 'string'
       ? obj.defaultAvailableStart
       : typeof obj.availableStart === 'string'
       ? obj.availableStart
       : '09:00';
-  const end =
+  const fallbackEnd =
     typeof obj.defaultAvailableEnd === 'string'
       ? obj.defaultAvailableEnd
       : typeof obj.availableEnd === 'string'
       ? obj.availableEnd
       : '17:00';
 
+  const defaultTimeSlots = sanitizeTimeSlots(
+    obj.defaultTimeSlots,
+    fallbackStart,
+    fallbackEnd
+  );
+
+  const basePresetId =
+    typeof obj.basePresetId === 'string' && validBaseIds.has(obj.basePresetId)
+      ? obj.basePresetId
+      : null;
+
   return {
     id: obj.id,
     name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : `ヘルパー${idx + 1}`,
-    defaultAvailableStart: start,
-    defaultAvailableEnd: end,
+    defaultAvailableStart: defaultTimeSlots[0].start,
+    defaultAvailableEnd: defaultTimeSlots[defaultTimeSlots.length - 1].end,
+    defaultTimeSlots,
     travelMode: isTravelMode(obj.travelMode) ? obj.travelMode : 'bicycle',
+    basePresetId,
     baseLocation: isValidLatLng(obj.baseLocation) ? obj.baseLocation : null,
     baseLabel: typeof obj.baseLabel === 'string' ? obj.baseLabel : '',
     color:
@@ -173,13 +234,18 @@ function sanitizeDayPlan(
       const helper = helperMap.get(hId);
       if (!helper || !rawShift || typeof rawShift !== 'object') continue;
       const s = rawShift as Record<string, unknown>;
+      const fallbackStart =
+        typeof s.availableStart === 'string' ? s.availableStart : helper.defaultAvailableStart;
+      const fallbackEnd =
+        typeof s.availableEnd === 'string' ? s.availableEnd : helper.defaultAvailableEnd;
+      const timeSlots = sanitizeTimeSlots(s.timeSlots, fallbackStart, fallbackEnd);
+
       helperShifts[hId] = {
         helperId: hId,
         working: typeof s.working === 'boolean' ? s.working : true,
-        availableStart:
-          typeof s.availableStart === 'string' ? s.availableStart : helper.defaultAvailableStart,
-        availableEnd:
-          typeof s.availableEnd === 'string' ? s.availableEnd : helper.defaultAvailableEnd,
+        availableStart: timeSlots[0].start,
+        availableEnd: timeSlots[timeSlots.length - 1].end,
+        timeSlots,
       };
     }
   }
@@ -219,7 +285,7 @@ export interface LoadResult {
 }
 
 /**
- * Pure parser & v1->v2 migrator (safe in both browser and Node unit tests).
+ * Pure parser & v1/v2->v3 migrator (safe in both browser and Node unit tests).
  */
 export function parseAndMigrateRawState(
   rawText: string | null,
@@ -248,11 +314,22 @@ export function parseAndMigrateRawState(
 
     const settings = sanitizeSettings((parsed.settings as TravelSettings) || DEFAULT_SETTINGS);
 
-    // v2 format
-    if (parsed.version === 2 && parsed.days && typeof parsed.days === 'object' && !Array.isArray(parsed.days)) {
+    // v2 or v3 structured calendar format
+    if (
+      (parsed.version === 3 || parsed.version === 2) &&
+      parsed.days &&
+      typeof parsed.days === 'object' &&
+      !Array.isArray(parsed.days)
+    ) {
+      const rawBases = Array.isArray(parsed.bases) ? parsed.bases : [];
+      const bases = rawBases
+        .map((b, i) => sanitizeBaseLocation(b, i))
+        .filter((b): b is BaseLocationMaster => b !== null);
+      const validBaseIds = new Set(bases.map((b) => b.id));
+
       const rawHelpers = Array.isArray(parsed.helpers) ? parsed.helpers : [];
       const helpers = rawHelpers
-        .map((h, i) => sanitizeHelperMaster(h, i))
+        .map((h, i) => sanitizeHelperMaster(h, i, validBaseIds))
         .filter((h): h is HelperMaster => h !== null);
       const helperMap = new Map<string, HelperMaster>(helpers.map((h) => [h.id, h]));
       const validHelperIds = new Set(helperMap.keys());
@@ -278,8 +355,9 @@ export function parseAndMigrateRawState(
 
       return {
         state: {
-          version: 2,
+          version: 3,
           selectedDate,
+          bases,
           helpers,
           clients,
           days,
@@ -291,14 +369,15 @@ export function parseAndMigrateRawState(
       };
     }
 
-    // Legacy v1 single-day format migration -> migrate onto safeToday
+    // Legacy v1 single-day format migration -> migrate onto safeToday as v3
     const looksLikeV1 =
       parsed.version === 1 || (Array.isArray(parsed.visits) && !('days' in parsed));
 
     if (looksLikeV1) {
+      const emptyBaseIds = new Set<string>();
       const rawHelpers = Array.isArray(parsed.helpers) ? parsed.helpers : [];
       const helpers = rawHelpers
-        .map((h, i) => sanitizeHelperMaster(h, i))
+        .map((h, i) => sanitizeHelperMaster(h, i, emptyBaseIds))
         .filter((h): h is HelperMaster => h !== null);
       const validHelperIds = new Set(helpers.map((h) => h.id));
 
@@ -309,6 +388,7 @@ export function parseAndMigrateRawState(
           working: true,
           availableStart: h.defaultAvailableStart,
           availableEnd: h.defaultAvailableEnd,
+          timeSlots: h.defaultTimeSlots.map((s) => ({ ...s })),
         };
       });
 
@@ -392,8 +472,9 @@ export function parseAndMigrateRawState(
 
       return {
         state: {
-          version: 2,
+          version: 3,
           selectedDate: safeToday,
+          bases: [],
           helpers,
           clients,
           days,
@@ -405,7 +486,6 @@ export function parseAndMigrateRawState(
       };
     }
 
-    // Unknown schema
     return {
       state: createEmptyState(safeToday),
       storageError:

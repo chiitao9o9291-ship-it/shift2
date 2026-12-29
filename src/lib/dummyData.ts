@@ -1,5 +1,6 @@
 import {
   HELPER_COLORS,
+  type BaseLocationMaster,
   type ClientMaster,
   type DailyPlan,
   type Helper,
@@ -9,13 +10,29 @@ import {
 import { getTodayDateKey } from './date';
 import { resolveDayHelpers, resolveDayVisits } from './schedule';
 
-export function createDummyV2Data(targetDate: string = getTodayDateKey()): {
+export function createDummyV3Data(targetDate: string = getTodayDateKey()): {
+  bases: BaseLocationMaster[];
   helpers: HelperMaster[];
   clients: ClientMaster[];
   dayPlan: DailyPlan;
 } {
+  const baseNorthId = 'dummy_base_north';
+  const baseSouthId = 'dummy_base_south';
   const helperAId = 'dummy_helper_a';
   const helperBId = 'dummy_helper_b';
+
+  const bases: BaseLocationMaster[] = [
+    {
+      id: baseNorthId,
+      name: '北口ステーション（架空）',
+      location: { lat: 35.7032, lng: 139.5798 },
+    },
+    {
+      id: baseSouthId,
+      name: '南口詰所（架空）',
+      location: { lat: 35.7005, lng: 139.5755 },
+    },
+  ];
 
   const helpers: HelperMaster[] = [
     {
@@ -23,7 +40,12 @@ export function createDummyV2Data(targetDate: string = getTodayDateKey()): {
       name: 'ヘルパーA',
       defaultAvailableStart: '08:30',
       defaultAvailableEnd: '17:00',
+      defaultTimeSlots: [
+        { start: '08:30', end: '12:15' },
+        { start: '13:00', end: '17:00' },
+      ],
       travelMode: 'bicycle',
+      basePresetId: baseNorthId,
       baseLocation: { lat: 35.7032, lng: 139.5798 },
       baseLabel: '北口ステーション（架空）',
       color: HELPER_COLORS[0],
@@ -33,7 +55,9 @@ export function createDummyV2Data(targetDate: string = getTodayDateKey()): {
       name: 'ヘルパーB',
       defaultAvailableStart: '09:00',
       defaultAvailableEnd: '16:00',
+      defaultTimeSlots: [{ start: '09:00', end: '16:00' }],
       travelMode: 'walk',
+      basePresetId: baseSouthId,
       baseLocation: { lat: 35.7005, lng: 139.5755 },
       baseLabel: '南口詰所（架空）',
       color: HELPER_COLORS[1],
@@ -91,12 +115,17 @@ export function createDummyV2Data(targetDate: string = getTodayDateKey()): {
         working: true,
         availableStart: '08:30',
         availableEnd: '17:00',
+        timeSlots: [
+          { start: '08:30', end: '12:15' },
+          { start: '13:00', end: '17:00' },
+        ],
       },
       [helperBId]: {
         helperId: helperBId,
         working: true,
         availableStart: '09:00',
         availableEnd: '16:00',
+        timeSlots: [{ start: '09:00', end: '16:00' }],
       },
     },
     visits: [
@@ -139,16 +168,20 @@ export function createDummyV2Data(targetDate: string = getTodayDateKey()): {
     routeResult: null,
   };
 
-  return { helpers, clients, dayPlan };
+  return { bases, helpers, clients, dayPlan };
+}
+
+export function createDummyV2Data(targetDate: string = getTodayDateKey()) {
+  return createDummyV3Data(targetDate);
 }
 
 /**
  * Backward-compatible helper for unit tests using resolved Helper/Visit views.
  */
 export function createDummyData(): { helpers: Helper[]; visits: Visit[] } {
-  const { helpers, clients, dayPlan } = createDummyV2Data();
+  const { bases, helpers, clients, dayPlan } = createDummyV3Data();
   return {
-    helpers: resolveDayHelpers(helpers, dayPlan),
+    helpers: resolveDayHelpers(helpers, dayPlan, bases),
     visits: resolveDayVisits(clients, dayPlan),
   };
 }

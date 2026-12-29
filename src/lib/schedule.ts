@@ -1,11 +1,13 @@
 import type {
   AppState,
+  BaseLocationMaster,
   ClientMaster,
   DailyHelperShift,
   DailyPlan,
   DailyVisit,
   Helper,
   HelperMaster,
+  TimeSlot,
   Visit,
 } from '../types/domain';
 
@@ -20,23 +22,47 @@ export function getOrCreateDayPlan(days: Record<string, DailyPlan>, date: string
   );
 }
 
+function getEffectiveSlots(
+  helper: HelperMaster,
+  shift?: DailyHelperShift
+): TimeSlot[] {
+  if (shift && Array.isArray(shift.timeSlots) && shift.timeSlots.length > 0) {
+    return shift.timeSlots;
+  }
+  if (shift && shift.availableStart && shift.availableEnd) {
+    return [{ start: shift.availableStart, end: shift.availableEnd }];
+  }
+  if (Array.isArray(helper.defaultTimeSlots) && helper.defaultTimeSlots.length > 0) {
+    return helper.defaultTimeSlots;
+  }
+  return [{ start: helper.defaultAvailableStart, end: helper.defaultAvailableEnd }];
+}
+
 /**
- * Resolves shared helper masters against a specific date's shift overrides.
+ * Resolves shared helper masters against a specific date's shift overrides and reusable base list.
  */
 export function resolveDayHelpers(
   helpers: HelperMaster[],
-  dayPlan?: DailyPlan
+  dayPlan?: DailyPlan,
+  bases: BaseLocationMaster[] = []
 ): Helper[] {
+  const baseMap = new Map<string, BaseLocationMaster>(bases.map((b) => [b.id, b]));
+
   return helpers.map((h) => {
     const shift = dayPlan?.helperShifts[h.id];
+    const timeSlots = getEffectiveSlots(h, shift).map((s) => ({ ...s }));
+    const preset = h.basePresetId ? baseMap.get(h.basePresetId) : undefined;
+
     return {
       id: h.id,
       name: h.name,
-      availableStart: shift ? shift.availableStart : h.defaultAvailableStart,
-      availableEnd: shift ? shift.availableEnd : h.defaultAvailableEnd,
+      availableStart: timeSlots[0]?.start ?? h.defaultAvailableStart,
+      availableEnd: timeSlots[timeSlots.length - 1]?.end ?? h.defaultAvailableEnd,
+      timeSlots,
       travelMode: h.travelMode,
-      baseLocation: h.baseLocation,
-      baseLabel: h.baseLabel,
+      basePresetId: preset ? preset.id : null,
+      baseLocation: preset ? preset.location : h.baseLocation,
+      baseLabel: preset ? preset.name : h.baseLabel,
       color: h.color,
       working: shift ? shift.working : true,
     };
@@ -88,7 +114,7 @@ export function resolveDayVisits(
 }
 
 /**
- * Copies visits (and optionally helper shifts) from sourceDate into targetDate
+ * Copies visits (and optionally multi-slot helper shifts) from sourceDate into targetDate
  * without mutating sourceDate. Clears targetDate's routeResult so it gets recalculated.
  */
 export function copyDayPlan(
@@ -109,13 +135,22 @@ export function copyDayPlan(
     id: `visit_${stamp}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
   }));
 
-  const copiedShifts: Record<string, DailyHelperShift> = includeShifts
-    ? Object.fromEntries(
-        Object.entries(sourceDay.helperShifts).map(([hId, shift]) => [hId, { ...shift }])
-      )
-    : Object.fromEntries(
-        Object.entries(existingTarget.helperShifts).map(([hId, shift]) => [hId, { ...shift }])
-      );
+  const cloneShiftMap = (shifts: Record<string, DailyHelperShift>) =>
+    Object.fromEntries(
+      Object.entries(shifts).map(([hId, shift]) => [
+        hId,
+        {
+          ...shift,
+          timeSlots: Array.isArray(shift.timeSlots)
+            ? shift.timeSlots.map((s) => ({ ...s }))
+            : [{ start: shift.availableStart, end: shift.availableEnd }],
+        },
+      ])
+    );
+
+  const copiedShifts = includeShifts
+    ? cloneShiftMap(sourceDay.helperShifts)
+    : cloneShiftMap(existingTarget.helperShifts);
 
   return {
     ...state,

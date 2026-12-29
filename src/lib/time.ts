@@ -46,3 +46,77 @@ export function formatDuration(min: number): string {
   if (minutes === 0) return `${hours}時間`;
   return `${hours}時間${minutes}分`;
 }
+
+export interface SimpleTimeSlot {
+  start: string;
+  end: string;
+}
+
+export interface TimeSlotValidationResult {
+  valid: boolean;
+  errors: string[];
+  sorted: SimpleTimeSlot[];
+}
+
+/**
+ * Validates one or more daily shift slots for valid HH:MM format, start < end, and no overlaps.
+ */
+export function validateTimeSlots(slots: SimpleTimeSlot[]): TimeSlotValidationResult {
+  if (!Array.isArray(slots) || slots.length === 0) {
+    return {
+      valid: false,
+      errors: ['稼働時間帯を1枠以上設定してください。'],
+      sorted: [],
+    };
+  }
+
+  const errors: string[] = [];
+  const parsed: Array<{ start: string; end: string; startMin: number; endMin: number }> = [];
+
+  slots.forEach((slot, idx) => {
+    const startMin = parseTimeToMin(slot.start);
+    const endMin = parseTimeToMin(slot.end);
+    if (startMin === null || endMin === null) {
+      errors.push(`枠${idx + 1}：時刻を「09:00」形式で入力してください。`);
+      return;
+    }
+    if (startMin >= endMin) {
+      errors.push(
+        `枠${idx + 1}：終了時刻（${slot.end}）は開始時刻（${slot.start}）より後にしてください。`
+      );
+      return;
+    }
+    parsed.push({
+      start: formatMinToTime(startMin),
+      end: formatMinToTime(endMin),
+      startMin,
+      endMin,
+    });
+  });
+
+  parsed.sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+
+  for (let i = 1; i < parsed.length; i++) {
+    const prev = parsed[i - 1];
+    const curr = parsed[i];
+    if (prev.endMin > curr.startMin) {
+      errors.push(
+        `時間帯が重複しています（${prev.start}〜${prev.end} と ${curr.start}〜${curr.end}）。`
+      );
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    sorted: parsed.map((p) => ({ start: p.start, end: p.end })),
+  };
+}
+
+/**
+ * Formats shift slots concisely for compact badges/cards (e.g. "08:30〜12:00 / 13:00〜17:00").
+ */
+export function formatTimeSlotsSummary(slots: SimpleTimeSlot[]): string {
+  if (!slots || slots.length === 0) return '未設定';
+  return slots.map((s) => `${s.start}〜${s.end}`).join(' / ');
+}
