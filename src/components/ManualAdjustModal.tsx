@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   COMPATIBILITY_META,
+  GENDER_PREF_LABELS,
   TRAVEL_MODE_LABELS,
   getVisitCompatibility,
+  getVisitPreferredGender,
+  getVisitRequiredSkills,
+  getVisitRequiredStaff,
   type Helper,
   type RoutePlanResult,
   type TravelSettings,
@@ -36,8 +40,13 @@ interface ManualAdjustModalProps {
   visits: Visit[];
   routeResult: RoutePlanResult;
   settings: TravelSettings;
-  onMoveStop: (visitId: string, targetHelperId: string, targetIndex: number) => void;
-  onUnassignStop: (visitId: string) => void;
+  onMoveStop: (
+    visitId: string,
+    targetHelperId: string,
+    targetIndex: number,
+    sourceHelperId: string
+  ) => void;
+  onUnassignStop: (visitId: string, sourceHelperId: string) => void;
   onAssignVisit: (visitId: string, targetHelperId: string, targetIndex: number) => void;
   onJumpToMap: (visitId: string) => void;
   onEditVisit: (visitId: string) => void;
@@ -63,6 +72,37 @@ export function ManualAdjustModal({
   const [selectedHelperId, setSelectedHelperId] = useState<string>('');
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
 
+  const sourceHelperId = target?.kind === 'assigned' ? target.helperId : undefined;
+  const visit = target ? visitMap.get(target.visitId) : undefined;
+  const isTwoPerson = visit ? getVisitRequiredStaff(visit) === 2 : false;
+
+  const otherPartnerEntries = useMemo(() => {
+    if (!target || !isTwoPerson) return [];
+    const list: Array<{ helperId: string; helperName: string; startMin: number }> = [];
+    for (const r of routeResult.routes) {
+      if (sourceHelperId && r.helperId === sourceHelperId) continue;
+      const st = r.stops.find((s) => s.visitId === target.visitId);
+      if (st) {
+        list.push({
+          helperId: r.helperId,
+          helperName: helperMap.get(r.helperId)?.name ?? r.helperId,
+          startMin: st.serviceStartMin,
+        });
+      }
+    }
+    return list;
+  }, [target, isTwoPerson, routeResult.routes, sourceHelperId, helperMap]);
+
+  const otherPartnerIds = useMemo(
+    () => new Set(otherPartnerEntries.map((p) => p.helperId)),
+    [otherPartnerEntries]
+  );
+
+  const partnerFixedStarts = useMemo(() => {
+    if (!target || otherPartnerEntries.length === 0) return undefined;
+    return new Map<string, number>([[target.visitId, otherPartnerEntries[0].startMin]]);
+  }, [target, otherPartnerEntries]);
+
   useEffect(() => {
     if (!target) return;
     if (target.kind === 'assigned') {
@@ -71,19 +111,19 @@ export function ManualAdjustModal({
       return;
     }
 
-    const firstWorking = helpers.find((h) => h.working !== false) ?? helpers[0];
+    const availableHelpers = helpers.filter((h) => !otherPartnerIds.has(h.id));
+    const firstWorking = availableHelpers.find((h) => h.working !== false) ?? availableHelpers[0];
     if (!firstWorking) {
       setSelectedHelperId('');
       setSelectedIndex(0);
       return;
     }
 
-    // Prefer a working helper with non-NG compatibility for initial selection
-    const visit = visitMap.get(target.visitId);
+    const targetVisit = visitMap.get(target.visitId);
     const bestInitial =
-      (visit
-        ? helpers.find(
-            (h) => h.working !== false && getVisitCompatibility(visit, h.id) !== 'ng'
+      (targetVisit
+        ? availableHelpers.find(
+            (h) => h.working !== false && getVisitCompatibility(targetVisit, h.id) !== 'ng'
           )
         : undefined) ?? firstWorking;
 
@@ -97,7 +137,8 @@ export function ManualAdjustModal({
       target.visitId,
       visitMap,
       helperMap,
-      settings
+      settings,
+      partnerFixedStarts
     );
     setSelectedHelperId(bestInitial.id);
     setSelectedIndex(recIdx);
@@ -112,8 +153,6 @@ export function ManualAdjustModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [target, onClose]);
-
-  const visit = target ? visitMap.get(target.visitId) : undefined;
 
   const targetHelperSeq = useMemo(() => {
     if (!target || !selectedHelperId) return [];
@@ -133,14 +172,29 @@ export function ManualAdjustModal({
       clampedIndex,
       helpers,
       visits,
-      settings
+      settings,
+      sourceHelperId
     );
-  }, [target, selectedHelperId, clampedIndex, routeResult, helpers, visits, settings, visit]);
+  }, [
+    target,
+    selectedHelperId,
+    clampedIndex,
+    routeResult,
+    helpers,
+    visits,
+    settings,
+    visit,
+    sourceHelperId,
+  ]);
 
   const helperBadges = useMemo(() => {
     const map = new Map<string, { hasError: boolean; hasWarn: boolean }>();
     if (!target || !visit) return map;
     for (const h of helpers) {
+      if (isTwoPerson && otherPartnerIds.has(h.id)) {
+        map.set(h.id, { hasError: false, hasWarn: false });
+        continue;
+      }
       const r = routeResult.routes.find((rt) => rt.helperId === h.id);
       const existingIds = (r?.stops.map((s) => s.visitId) ?? []).filter(
         (id) => id !== target.visitId
@@ -148,7 +202,15 @@ export function ManualAdjustModal({
       const idx =
         target.kind === 'assigned' && h.id === target.helperId
           ? target.stopIndex
-          : findRecommendedInsertIndex(h, existingIds, target.visitId, visitMap, helperMap, settings);
+          : findRecommendedInsertIndex(
+              h,
+              existingIds,
+              target.visitId,
+              visitMap,
+              helperMap,
+              settings,
+              partnerFixedStarts
+            );
       const sim = previewStopPlacement(
         routeResult,
         target.visitId,
@@ -156,7 +218,8 @@ export function ManualAdjustModal({
         idx,
         helpers,
         visits,
-        settings
+        settings,
+        sourceHelperId
       );
       if (sim) {
         map.set(h.id, {
@@ -166,7 +229,19 @@ export function ManualAdjustModal({
       }
     }
     return map;
-  }, [target, visit, helpers, routeResult, visitMap, helperMap, settings]);
+  }, [
+    target,
+    visit,
+    helpers,
+    routeResult,
+    visitMap,
+    helperMap,
+    settings,
+    isTwoPerson,
+    otherPartnerIds,
+    partnerFixedStarts,
+    sourceHelperId,
+  ]);
 
   if (!target || !visit) return null;
 
@@ -193,7 +268,12 @@ export function ManualAdjustModal({
     selectedHelperId === target.helperId &&
     clampedIndex === target.stopIndex;
 
+  const partnerBlocked = Boolean(preview?.partnerAlreadyAssigned);
+  const prefGender = getVisitPreferredGender(visit);
+  const reqSkills = getVisitRequiredSkills(visit);
+
   const handleSelectHelper = (helperId: string) => {
+    if (isTwoPerson && otherPartnerIds.has(helperId)) return;
     setSelectedHelperId(helperId);
     const h = helperMap.get(helperId);
     if (!h) return;
@@ -211,15 +291,16 @@ export function ManualAdjustModal({
       target.visitId,
       visitMap,
       helperMap,
-      settings
+      settings,
+      partnerFixedStarts
     );
     setSelectedIndex(recIdx);
   };
 
   const handleApply = () => {
-    if (!selectedHelperId) return;
+    if (!selectedHelperId || partnerBlocked) return;
     if (target.kind === 'assigned') {
-      onMoveStop(target.visitId, selectedHelperId, clampedIndex);
+      onMoveStop(target.visitId, selectedHelperId, clampedIndex, target.helperId);
     } else {
       onAssignVisit(target.visitId, selectedHelperId, clampedIndex);
     }
@@ -240,7 +321,9 @@ export function ManualAdjustModal({
         <div className="modal-head">
           <h2 id="manual-adjust-title" className="modal-title">
             <IconSliders size={18} />
-            <span>{isAssigned ? '訪問予定の手動調整' : '未割当の手動割り当て'}</span>
+            <span>
+              {isAssigned ? '訪問予定の手動調整' : '未割当・不足分の手動割り当て'}
+            </span>
           </h2>
           <button
             type="button"
@@ -260,10 +343,28 @@ export function ManualAdjustModal({
               <span className="badge badge-neutral compact-badge tabular">
                 {visit.durationMin}分
               </span>
+              {isTwoPerson && (
+                <span className="badge badge-two-person compact-badge">2人介助</span>
+              )}
+              {prefGender !== 'any' && (
+                <span className="badge badge-info compact-badge">
+                  {GENDER_PREF_LABELS[prefGender]}
+                </span>
+              )}
+              {reqSkills.map((sk) => (
+                <span key={sk} className="badge badge-primary compact-badge">
+                  {sk}
+                </span>
+              ))}
             </div>
             <div className="adjust-visit-meta tabular">
               希望時間：{visit.windowStart}〜{visit.windowEnd}
             </div>
+            {otherPartnerEntries.length > 0 && (
+              <div className="adjust-visit-meta tabular" style={{ color: 'var(--info-fg)' }}>
+                ペア相手：{otherPartnerEntries.map((p) => `${p.helperName}（${formatMinToTime(p.startMin)}〜）`).join('・')}
+              </div>
+            )}
             {visit.memo && <div className="adjust-visit-memo">メモ：{visit.memo}</div>}
             <div className="adjust-quick-links">
               <button
@@ -294,7 +395,7 @@ export function ManualAdjustModal({
           {/* Original unassigned reasons */}
           {!isAssigned && currentUnassignedInfo && currentUnassignedInfo.reasons.length > 0 && (
             <div className="notice-banner notice-banner-warn" style={{ margin: 0, flexDirection: 'column', gap: '4px' }}>
-              <strong>未割当の理由</strong>
+              <strong>未割当・不足の理由</strong>
               <ul className="unassigned-reasons" style={{ margin: 0 }}>
                 {currentUnassignedInfo.reasons.map((reason, idx) => (
                   <li key={idx}>{reason}</li>
@@ -317,7 +418,11 @@ export function ManualAdjustModal({
 
           {/* Helper selector */}
           <div className="adjust-field-group">
-            <span className="form-label">担当ヘルパー</span>
+            <span className="form-label">
+              {isTwoPerson && otherPartnerEntries.length > 0
+                ? 'ペアのもう1名（異なるヘルパー）を選択'
+                : '担当ヘルパー'}
+            </span>
             {helpers.length === 0 ? (
               <p className="form-hint" style={{ margin: 0 }}>
                 ヘルパーが登録されていません。
@@ -327,7 +432,8 @@ export function ManualAdjustModal({
                 {helpers.map((h) => {
                   const compat = getVisitCompatibility(visit, h.id);
                   const compatMeta = COMPATIBILITY_META[compat];
-                  const isActive = selectedHelperId === h.id;
+                  const isPartner = isTwoPerson && otherPartnerIds.has(h.id);
+                  const isActive = selectedHelperId === h.id && !isPartner;
                   const status = helperBadges.get(h.id);
                   const isOff = h.working === false;
 
@@ -337,7 +443,10 @@ export function ManualAdjustModal({
                       type="button"
                       role="radio"
                       aria-checked={isActive}
-                      className={`adjust-helper-option${isActive ? ' active' : ''}`}
+                      disabled={isPartner}
+                      className={`adjust-helper-option${isActive ? ' active' : ''}${
+                        isPartner ? ' adjust-helper-disabled' : ''
+                      }`}
                       onClick={() => handleSelectHelper(h.id)}
                     >
                       <div className="adjust-helper-opt-left">
@@ -349,25 +458,31 @@ export function ManualAdjustModal({
                         {isOff && <span className="badge badge-neutral compact-badge">休み</span>}
                       </div>
                       <div className="adjust-helper-opt-right">
-                        <span
-                          className={`badge compact-badge ${
-                            compat === 'preferred'
-                              ? 'badge-safe'
-                              : compat === 'avoid'
-                              ? 'badge-warn'
-                              : compat === 'ng'
-                              ? 'badge-danger'
-                              : 'badge-neutral'
-                          }`}
-                        >
-                          {compatMeta.shortLabel}
-                        </span>
-                        {status?.hasError ? (
-                          <span className="badge badge-danger compact-badge">警告あり</span>
-                        ) : status?.hasWarn ? (
-                          <span className="badge badge-warn compact-badge">注意</span>
+                        {isPartner ? (
+                          <span className="badge badge-info compact-badge">ペア配置済</span>
                         ) : (
-                          <span className="badge badge-safe compact-badge">割当OK</span>
+                          <>
+                            <span
+                              className={`badge compact-badge ${
+                                compat === 'preferred'
+                                  ? 'badge-safe'
+                                  : compat === 'avoid'
+                                  ? 'badge-warn'
+                                  : compat === 'ng'
+                                  ? 'badge-danger'
+                                  : 'badge-neutral'
+                              }`}
+                            >
+                              {compatMeta.shortLabel}
+                            </span>
+                            {status?.hasError ? (
+                              <span className="badge badge-danger compact-badge">警告あり</span>
+                            ) : status?.hasWarn ? (
+                              <span className="badge badge-warn compact-badge">注意</span>
+                            ) : (
+                              <span className="badge badge-safe compact-badge">割当OK</span>
+                            )}
+                          </>
                         )}
                       </div>
                     </button>
@@ -378,7 +493,7 @@ export function ManualAdjustModal({
           </div>
 
           {/* Visit Order Controls */}
-          {selectedHelperId && (
+          {selectedHelperId && !partnerBlocked && (
             <div className="adjust-field-group">
               <div className="adjust-order-head">
                 <label htmlFor="adjust-position-select" className="form-label">
@@ -515,11 +630,11 @@ export function ManualAdjustModal({
               type="button"
               className="btn btn-danger-outline"
               onClick={() => {
-                onUnassignStop(target.visitId);
+                onUnassignStop(target.visitId, target.helperId);
                 onClose();
               }}
             >
-              未割当へ戻す
+              {isTwoPerson ? 'この担当のみ外す' : '未割当へ戻す'}
             </button>
           )}
           <div className="adjust-modal-foot-right">
@@ -530,7 +645,7 @@ export function ManualAdjustModal({
               id="btn-adjust-apply"
               type="button"
               className={hasErrorWarnings ? 'btn btn-danger' : 'btn btn-primary'}
-              disabled={!selectedHelperId || isUnchanged}
+              disabled={!selectedHelperId || isUnchanged || partnerBlocked}
               onClick={handleApply}
             >
               {isAssigned

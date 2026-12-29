@@ -65,6 +65,8 @@ export function resolveDayHelpers(
       baseLabel: preset ? preset.name : h.baseLabel,
       color: h.color,
       working: shift ? shift.working : true,
+      gender: h.gender === 'female' || h.gender === 'male' ? h.gender : 'unspecified',
+      skills: Array.isArray(h.skills) ? [...h.skills] : [],
     };
   });
 }
@@ -107,6 +109,12 @@ export function resolveDayVisits(
       requiredHelperId: client.requiredHelperId,
       ngHelperIds,
       compatibility: { ...client.compatibility },
+      preferredGender:
+        client.preferredGender === 'female' || client.preferredGender === 'male'
+          ? client.preferredGender
+          : 'any',
+      requiredSkills: Array.isArray(client.requiredSkills) ? [...client.requiredSkills] : [],
+      requiredStaff: dv.requiredStaff === 2 ? 2 : client.requiredStaff === 2 ? 2 : 1,
     });
   }
 

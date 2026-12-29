@@ -255,17 +255,16 @@ export function MapPanel({
     if (!group) return;
     group.clearLayers();
 
-    const assignedLookup = new Map<
-      string,
-      {
-        helper: Helper;
-        order: number;
-        startMin: number;
-        endMin: number;
-        hasError: boolean;
-        warningCount: number;
-      }
-    >();
+    interface AssignedEntry {
+      helper: Helper;
+      order: number;
+      startMin: number;
+      endMin: number;
+      hasError: boolean;
+      isTwoPerson: boolean;
+    }
+
+    const assignedLookup = new Map<string, AssignedEntry[]>();
 
     if (routeResult) {
       for (const route of routeResult.routes) {
@@ -280,14 +279,17 @@ export function MapPanel({
           const visit = visitMap.get(stop.visitId);
           if (!visit || !visit.location) return;
           const mWarnings = stop.manualWarnings ?? [];
-          assignedLookup.set(visit.id, {
+          const list = assignedLookup.get(visit.id) ?? [];
+          list.push({
             helper,
             order: stop.order,
             startMin: stop.serviceStartMin,
             endMin: stop.serviceEndMin,
             hasError: mWarnings.some((w) => w.severity === 'error'),
-            warningCount: mWarnings.length,
+            isTwoPerson: stop.requiredStaff === 2 || visit.requiredStaff === 2,
           });
+          assignedLookup.set(visit.id, list);
+
           if (stop.afterBreak && currentSegment.length > 0) {
             segments.push(currentSegment);
             currentSegment = [];
@@ -363,28 +365,42 @@ export function MapPanel({
     // Visit markers
     visits.forEach((visit) => {
       if (!visit.location) return;
-      const assigned = assignedLookup.get(visit.id);
+      const entries = assignedLookup.get(visit.id) ?? [];
 
-      // When filtering by a helper on results, dim or hide unassigned / other helpers
-      if (routeResult && selectedHelperFilter && !assigned) {
+      // When filtering by a helper on results, hide unassigned / other helpers
+      if (routeResult && selectedHelperFilter && entries.length === 0) {
         return;
       }
 
       const isSelected = selectedVisitId === visit.id;
-      const bgColor = assigned ? assigned.helper.color : routeResult ? '#B45309' : '#475569';
-      const labelText = assigned ? String(assigned.order) : '•';
-      const warnClass = assigned?.hasError ? ' map-visit-marker-warn' : '';
+      const hasError = entries.some((e) => e.hasError);
+      const isDualPair = entries.length >= 2 && !selectedHelperFilter;
+      const primary = entries[0];
+      const bgStyle = isDualPair
+        ? `linear-gradient(135deg, ${entries[0].helper.color} 50%, ${entries[1].helper.color} 50%)`
+        : primary
+        ? primary.helper.color
+        : routeResult
+        ? '#B45309'
+        : '#475569';
+      const labelText = isDualPair
+        ? '2人'
+        : primary
+        ? String(primary.order)
+        : '•';
+      const warnClass = hasError ? ' map-visit-marker-warn' : '';
+      const dualClass = isDualPair ? ' map-visit-marker-pair' : '';
 
       const icon = L.divIcon({
         className: 'pin-icon-wrap',
-        html: `<div class="map-visit-marker${isSelected ? ' selected' : ''}${warnClass}" style="background:${bgColor}">${labelText}</div>`,
-        iconSize: [32, 32],
-        iconAnchor: [16, 16],
+        html: `<div class="map-visit-marker${isSelected ? ' selected' : ''}${warnClass}${dualClass}" style="background:${bgStyle}">${labelText}</div>`,
+        iconSize: [isDualPair ? 36 : 32, isDualPair ? 36 : 32],
+        iconAnchor: [isDualPair ? 18 : 16, isDualPair ? 18 : 16],
       });
 
       const marker = L.marker([visit.location.lat, visit.location.lng], {
         icon,
-        zIndexOffset: isSelected ? 500 : assigned ? 300 : 150,
+        zIndexOffset: isSelected ? 500 : entries.length > 0 ? 300 : 150,
       });
 
       marker.on('click', () => {
@@ -392,22 +408,45 @@ export function MapPanel({
       });
 
       const popupLines = [
-        `<strong>${escapeHtml(visit.clientLabel)}</strong>`,
+        `<strong>${escapeHtml(visit.clientLabel)}${
+          visit.requiredStaff === 2 ? '（2人介助）' : ''
+        }</strong>`,
         `希望：${escapeHtml(visit.windowStart)}〜${escapeHtml(visit.windowEnd)}（${visit.durationMin}分）`,
       ];
-      if (assigned) {
+      if (entries.length >= 2) {
+        entries.forEach((e, idx) => {
+          popupLines.push(
+            `担当${idx + 1}：${escapeHtml(e.helper.name)}（${e.order}件目 ${formatMinToTime(
+              e.startMin
+            )}〜${formatMinToTime(e.endMin)}）`
+          );
+        });
+        if (hasError) {
+          popupLines.push(
+            '<span style="color:#B91C3C;font-weight:700;">⚠ 警告あり（ルートタブで調整してください）</span>'
+          );
+        }
+      } else if (primary) {
         popupLines.push(
-          `担当：${escapeHtml(assigned.helper.name)}（${assigned.order}件目 ${formatMinToTime(
-            assigned.startMin
-          )}〜${formatMinToTime(assigned.endMin)}）`
+          `担当：${escapeHtml(primary.helper.name)}（${primary.order}件目 ${formatMinToTime(
+            primary.startMin
+          )}〜${formatMinToTime(primary.endMin)}）`
         );
-        if (assigned.hasError) {
+        if (primary.isTwoPerson) {
+          popupLines.push(
+            '<span style="color:#B91C3C;font-weight:700;">⚠ 2人介助：あと1名不足しています</span>'
+          );
+        } else if (hasError) {
           popupLines.push(
             '<span style="color:#B91C3C;font-weight:700;">⚠ 警告あり（ルートタブで調整してください）</span>'
           );
         }
       } else if (routeResult) {
-        popupLines.push('<span style="color:#9A5005;font-weight:700;">未割当</span>');
+        popupLines.push(
+          visit.requiredStaff === 2
+            ? '<span style="color:#B91C3C;font-weight:700;">未割当（2人介助）</span>'
+            : '<span style="color:#9A5005;font-weight:700;">未割当</span>'
+        );
       }
       if (visit.memo) {
         popupLines.push(`メモ：${escapeHtml(visit.memo)}`);

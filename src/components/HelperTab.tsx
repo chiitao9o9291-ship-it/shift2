@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
+  GENDER_LABELS,
   HELPER_COLORS,
+  PRESET_SKILLS,
   TRAVEL_MODE_LABELS,
   getHelperTimeSlots,
   type BaseLocationMaster,
   type DailyHelperShift,
+  type Gender,
   type Helper,
   type HelperMaster,
   type LatLng,
@@ -26,6 +29,7 @@ import {
   IconPin,
   IconPlus,
   IconTrash,
+  IconUserX,
   IconUsers,
   IconWalk,
 } from './Icons';
@@ -35,11 +39,14 @@ interface HelperTabProps {
   bases: BaseLocationMaster[];
   helperMasters: HelperMaster[];
   dayHelpers: Helper[];
+  allKnownSkills: string[];
+  hasRouteForDate: boolean;
   pendingPickedLoc: { token: number; location: LatLng } | null;
   onConsumePickedLoc: () => void;
   onSaveHelper: (helper: HelperMaster) => void;
   onUpdateDailyShift: (helperId: string, shift: DailyHelperShift) => void;
   onRequestDeleteHelper: (helper: HelperMaster) => void;
+  onRequestAbsenceReassign: (helperId: string) => void;
   onOpenBases: () => void;
   onStartPinPick: (
     label: string,
@@ -177,11 +184,14 @@ export function HelperTab({
   bases,
   helperMasters,
   dayHelpers,
+  allKnownSkills,
+  hasRouteForDate,
   pendingPickedLoc,
   onConsumePickedLoc,
   onSaveHelper,
   onUpdateDailyShift,
   onRequestDeleteHelper,
+  onRequestAbsenceReassign,
   onOpenBases,
   onStartPinPick,
   onRequestLoadDummy,
@@ -195,6 +205,9 @@ export function HelperTab({
     { start: '09:00', end: '17:00' },
   ]);
   const [travelMode, setTravelMode] = useState<TravelMode>('bicycle');
+  const [gender, setGender] = useState<Gender>('unspecified');
+  const [skills, setSkills] = useState<string[]>([]);
+  const [customSkillInput, setCustomSkillInput] = useState('');
   const [basePresetId, setBasePresetId] = useState<string>('');
   const [baseLocation, setBaseLocation] = useState<LatLng | null>(null);
   const [baseLabel, setBaseLabel] = useState('');
@@ -208,11 +221,31 @@ export function HelperTab({
     }
   }, [pendingPickedLoc, formOpen, onConsumePickedLoc]);
 
+  const skillOptions = Array.from(
+    new Set([...PRESET_SKILLS, ...allKnownSkills, ...skills])
+  );
+
+  const toggleSkill = (skill: string) => {
+    setSkills((prev) =>
+      prev.includes(skill) ? prev.filter((s) => s !== skill) : [...prev, skill]
+    );
+  };
+
+  const addCustomSkill = () => {
+    const trimmed = customSkillInput.trim().slice(0, 30);
+    if (!trimmed) return;
+    setSkills((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+    setCustomSkillInput('');
+  };
+
   const openNewForm = () => {
     setEditingId(null);
     setName('');
     setDefaultTimeSlots([{ start: '09:00', end: '17:00' }]);
     setTravelMode('bicycle');
+    setGender('unspecified');
+    setSkills([]);
+    setCustomSkillInput('');
     setBasePresetId('');
     setBaseLocation(null);
     setBaseLabel('');
@@ -229,6 +262,9 @@ export function HelperTab({
         : [{ start: helper.defaultAvailableStart, end: helper.defaultAvailableEnd }];
     setDefaultTimeSlots(slots);
     setTravelMode(helper.travelMode);
+    setGender(helper.gender === 'female' || helper.gender === 'male' ? helper.gender : 'unspecified');
+    setSkills(Array.isArray(helper.skills) ? [...helper.skills] : []);
+    setCustomSkillInput('');
     setBasePresetId(helper.basePresetId || '');
     setBaseLocation(helper.baseLocation);
     setBaseLabel(helper.baseLabel || '');
@@ -239,6 +275,7 @@ export function HelperTab({
   const closeForm = () => {
     setFormOpen(false);
     setEditingId(null);
+    setCustomSkillInput('');
     setError(null);
   };
 
@@ -266,6 +303,11 @@ export function HelperTab({
       return;
     }
 
+    const pendingCustom = customSkillInput.trim().slice(0, 30);
+    const finalSkills = pendingCustom && !skills.includes(pendingCustom)
+      ? [...skills, pendingCustom]
+      : skills;
+
     const matchedPreset = basePresetId ? bases.find((b) => b.id === basePresetId) : undefined;
     const existing = editingId ? helperMasters.find((h) => h.id === editingId) : undefined;
     const saved: HelperMaster = {
@@ -279,6 +321,8 @@ export function HelperTab({
       baseLocation: matchedPreset ? matchedPreset.location : baseLocation,
       baseLabel: matchedPreset ? matchedPreset.name : baseLabel.trim(),
       color: existing ? existing.color : HELPER_COLORS[helperMasters.length % HELPER_COLORS.length],
+      gender,
+      skills: finalSkills,
     };
     onSaveHelper(saved);
     closeForm();
@@ -422,6 +466,71 @@ export function HelperTab({
           </div>
 
           <div className="form-field">
+            <span className="form-label">性別（共通・任意）</span>
+            <div className="segment-3-grid" role="radiogroup" aria-label="ヘルパーの性別">
+              {(['unspecified', 'female', 'male'] as Gender[]).map((g) => (
+                <button
+                  key={g}
+                  id={`helper-gender-${g}`}
+                  type="button"
+                  role="radio"
+                  aria-checked={gender === g}
+                  className={`chip-btn${gender === g ? ' active' : ''}`}
+                  onClick={() => setGender(g)}
+                >
+                  {GENDER_LABELS[g]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="form-field">
+            <span className="form-label">保有資格・対応スキル（共通・任意）</span>
+            <div className="skill-chip-grid">
+              {skillOptions.map((skill) => {
+                const active = skills.includes(skill);
+                return (
+                  <button
+                    key={skill}
+                    type="button"
+                    aria-pressed={active}
+                    className={`skill-chip${active ? ' active' : ''}`}
+                    onClick={() => toggleSkill(skill)}
+                  >
+                    {active && <IconCheck size={12} />}
+                    <span>{skill}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="custom-skill-row">
+              <input
+                id="helper-custom-skill-input"
+                className="input"
+                type="text"
+                placeholder="その他の資格・スキル名を入力"
+                value={customSkillInput}
+                onChange={(e) => setCustomSkillInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addCustomSkill();
+                  }
+                }}
+                maxLength={30}
+              />
+              <button
+                id="btn-add-helper-skill"
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={addCustomSkill}
+              >
+                追加
+              </button>
+            </div>
+          </div>
+
+          <div className="form-field">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
               <label htmlFor="helper-base-preset" className="form-label">
                 出発拠点（共通）
@@ -551,6 +660,8 @@ export function HelperTab({
             const isExpanded = expandedHelperId === master.id;
             const baseName = resolved?.baseLabel || '';
             const hasBase = Boolean(resolved?.baseLocation);
+            const helperGender = master.gender === 'female' || master.gender === 'male' ? master.gender : 'unspecified';
+            const helperSkills = Array.isArray(master.skills) ? master.skills : [];
 
             return (
               <article
@@ -566,6 +677,11 @@ export function HelperTab({
                         <ModeIcon mode={master.travelMode} size={13} />
                         <span>{TRAVEL_MODE_LABELS[master.travelMode]}</span>
                       </span>
+                      {helperGender !== 'unspecified' && (
+                        <span className="badge badge-info compact-badge">
+                          {GENDER_LABELS[helperGender]}
+                        </span>
+                      )}
                       {!hasBase && (
                         <button
                           type="button"
@@ -596,6 +712,20 @@ export function HelperTab({
                       )}
                       {baseName && <span className="compact-base-name">{baseName}</span>}
                     </div>
+                    {helperSkills.length > 0 && (
+                      <div className="compact-skill-badges">
+                        {helperSkills.slice(0, 3).map((sk) => (
+                          <span key={sk} className="badge badge-neutral compact-badge">
+                            {sk}
+                          </span>
+                        ))}
+                        {helperSkills.length > 3 && (
+                          <span className="badge badge-neutral compact-badge">
+                            +{helperSkills.length - 3}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="compact-helper-controls">
@@ -675,6 +805,16 @@ export function HelperTab({
                       />
                     )}
                     <div className="compact-expand-footer">
+                      {isWorking && hasRouteForDate && (
+                        <button
+                          type="button"
+                          className="btn btn-danger-outline btn-sm"
+                          onClick={() => onRequestAbsenceReassign(master.id)}
+                        >
+                          <IconUserX size={13} />
+                          <span>急な欠勤として再振り分け</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   TRAVEL_MODE_LABELS,
+  getVisitRequiredStaff,
   type Helper,
   type ResultViewMode,
   type RoutePlanResult,
@@ -21,6 +22,7 @@ import {
   IconSliders,
   IconTimeline,
   IconUndo,
+  IconUserX,
 } from './Icons';
 import { WorkloadBalancePanel } from './WorkloadBalancePanel';
 import { RouteTimelineView } from './RouteTimelineView';
@@ -40,10 +42,16 @@ interface ResultTabProps {
   onSelectVisit: (visitId: string, jumpToMap?: boolean) => void;
   onEditVisit: (visitId: string) => void;
   onRequestLoadDummy: () => void;
-  onManualMove: (visitId: string, targetHelperId: string, targetIndex: number) => void;
-  onManualUnassign: (visitId: string) => void;
+  onManualMove: (
+    visitId: string,
+    targetHelperId: string,
+    targetIndex: number,
+    sourceHelperId: string
+  ) => void;
+  onManualUnassign: (visitId: string, sourceHelperId: string) => void;
   onManualAssign: (visitId: string, targetHelperId: string, targetIndex: number) => void;
   onUndoManualEdit: () => void;
+  onRequestAbsenceReassign: (helperId: string) => void;
 }
 
 export function ResultTab({
@@ -63,6 +71,7 @@ export function ResultTab({
   onManualUnassign,
   onManualAssign,
   onUndoManualEdit,
+  onRequestAbsenceReassign,
 }: ResultTabProps) {
   const [viewMode, setViewMode] = useState<ResultViewMode>('list');
   const [adjustTarget, setAdjustTarget] = useState<ManualAdjustTarget>(null);
@@ -83,7 +92,7 @@ export function ResultTab({
         <p className="empty-desc">
           {helpers.length === 0 || visits.length === 0
             ? '「ヘルパー」と「訪問先」を登録してから、下のボタンでルート案を作成してください。'
-            : `稼働${helpers.filter((h) => h.working !== false).length}名・訪問予定${visits.length}件から、相性・中抜け枠・移動時間を考慮したルート案を作成できます。`}
+            : `稼働${helpers.filter((h) => h.working !== false).length}名・訪問予定${visits.length}件から、相性・性別・資格・2人介助・中抜け枠・移動時間を考慮したルート案を作成できます。`}
         </p>
         {helpers.length === 0 && visits.length === 0 && (
           <button type="button" className="btn btn-secondary" onClick={onRequestLoadDummy}>
@@ -159,7 +168,7 @@ export function ResultTab({
             className="btn btn-secondary btn-sm compact-action-btn"
             disabled={!canUndo}
             onClick={onUndoManualEdit}
-            title={canUndo ? '直前の手動操作を元に戻します' : '戻せる手動操作はありません'}
+            title={canUndo ? '直前の操作を元に戻します' : '戻せる操作はありません'}
           >
             <IconUndo size={14} />
             <span>1手戻す</span>
@@ -190,7 +199,7 @@ export function ResultTab({
           </span>
         </div>
         <div className="summary-tile">
-          <span className="summary-label">未割当</span>
+          <span className="summary-label">未割当・不足</span>
           <span
             className={`summary-value tabular${
               routeResult.unassigned.length > 0 ? ' summary-value-warn' : ''
@@ -220,7 +229,7 @@ export function ResultTab({
             <span>
               {errorStopCount > 0 ? (
                 <>
-                  手動調整により確認が必要な警告（重複・休憩かぶり・移動不足・×NG等）が{' '}
+                  確認が必要な警告（重複・休憩かぶり・性別／資格不足・2人介助不足等）が{' '}
                   <strong>{errorStopCount}件</strong> あります（各枠をタップして調整できます）。
                 </>
               ) : (
@@ -270,12 +279,19 @@ export function ResultTab({
         <section className="unassigned-card" aria-label="割り当てできなかった訪問先">
           <h3 className="unassigned-title">
             <IconAlert size={17} />
-            <span>割り当てできなかった訪問先（{routeResult.unassigned.length}件）</span>
+            <span>割り当てできなかった・不足のある訪問先（{routeResult.unassigned.length}件）</span>
           </h3>
           {routeResult.unassigned.map((item) => (
             <div key={item.visitId} className="unassigned-item">
               <div className="unassigned-item-head">
-                <strong>{item.clientLabel}</strong>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <strong>{item.clientLabel}</strong>
+                  {item.requiredStaff === 2 && (
+                    <span className="badge badge-danger compact-badge">
+                      2人介助：あと{item.shortfallCount ?? 2}名不足
+                    </span>
+                  )}
+                </div>
                 <div className="unassigned-item-actions">
                   <button
                     type="button"
@@ -371,6 +387,18 @@ export function ResultTab({
                     <span>移動 約{route.totalTravelMin}分</span>
                     <span>約{route.totalDistanceKm.toFixed(1)}km</span>
                   </div>
+                  {helper.working !== false && (
+                    <button
+                      id={`btn-absence-reassign-${helper.id}`}
+                      type="button"
+                      className="btn btn-danger-outline btn-sm compact-icon-btn"
+                      onClick={() => onRequestAbsenceReassign(helper.id)}
+                      aria-label={`${helper.name}を急な欠勤として再振り分け`}
+                    >
+                      <IconUserX size={12} />
+                      <span>欠勤再振り分け</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm compact-icon-btn"
@@ -398,10 +426,15 @@ export function ResultTab({
                     const manualWarnings = stop.manualWarnings ?? [];
                     const hasError = manualWarnings.some((w) => w.severity === 'error');
                     const hasManualWarn = !hasError && manualWarnings.length > 0;
+                    const isTwoPerson =
+                      stop.requiredStaff === 2 || getVisitRequiredStaff(visit) === 2;
+                    const partnerNames = (stop.partnerHelperIds ?? [])
+                      .map((id) => helperMap.get(id)?.name)
+                      .filter((n): n is string => Boolean(n));
 
                     return (
                       <div
-                        key={stop.visitId}
+                        key={`${helper.id}-${stop.visitId}`}
                         style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
                       >
                         {stop.afterBreak &&
@@ -485,6 +518,16 @@ export function ResultTab({
                             <div className="stop-title-actions">
                               <div className="stop-name-badges">
                                 <span className="stop-name">{visit.clientLabel}</span>
+                                {isTwoPerson && (
+                                  <span className="badge badge-two-person compact-badge">
+                                    2人介助
+                                  </span>
+                                )}
+                                {isTwoPerson && partnerNames.length > 0 && (
+                                  <span className="badge badge-info compact-badge">
+                                    ペア：{partnerNames.join('・')}
+                                  </span>
+                                )}
                                 {stop.compatibility === 'preferred' && (
                                   <span className="badge badge-safe compact-badge">◎ 優先</span>
                                 )}

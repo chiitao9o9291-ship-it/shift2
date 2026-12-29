@@ -2,17 +2,23 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   COMPATIBILITY_META,
   COMPATIBILITY_ORDER,
+  GENDER_PREF_LABELS,
+  PRESET_SKILLS,
   type ClientMaster,
   type CompatibilityLevel,
   type DailyVisit,
+  type GenderPreference,
   type HelperMaster,
   type LatLng,
+  type RequiredStaffCount,
   type Visit,
 } from '../types/domain';
 import { formatJapaneseDate } from '../lib/date';
 import { parseTimeToMin } from '../lib/time';
 import {
   IconCheck,
+  IconChevronDown,
+  IconChevronUp,
   IconEdit,
   IconLock,
   IconPaste,
@@ -31,6 +37,7 @@ interface VisitTabProps {
   helperMasters: HelperMaster[];
   clients: ClientMaster[];
   dayVisits: Visit[];
+  allKnownSkills: string[];
   editVisitRequest: { visitId: string; token: number } | null;
   onConsumeEditVisitRequest: () => void;
   pendingPickedLoc: { token: number; location: LatLng } | null;
@@ -56,6 +63,7 @@ export function VisitTab({
   helperMasters,
   clients,
   dayVisits,
+  allKnownSkills,
   editVisitRequest,
   onConsumeEditVisitRequest,
   pendingPickedLoc,
@@ -79,6 +87,11 @@ export function VisitTab({
   const [durationMin, setDurationMin] = useState<number>(60);
   const [requiredHelperId, setRequiredHelperId] = useState<string>('');
   const [compatibility, setCompatibility] = useState<Record<string, CompatibilityLevel>>({});
+  const [preferredGender, setPreferredGender] = useState<GenderPreference>('any');
+  const [requiredSkills, setRequiredSkills] = useState<string[]>([]);
+  const [requiredStaff, setRequiredStaff] = useState<RequiredStaffCount>(1);
+  const [customSkillInput, setCustomSkillInput] = useState('');
+  const [specialtyOpen, setSpecialtyOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const helperMap = useMemo(
@@ -86,6 +99,11 @@ export function VisitTab({
     [helperMasters]
   );
   const clientMap = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
+
+  const skillOptions = useMemo(
+    () => Array.from(new Set([...PRESET_SKILLS, ...allKnownSkills, ...requiredSkills])),
+    [allKnownSkills, requiredSkills]
+  );
 
   const sortedVisits = useMemo(() => {
     return [...dayVisits].sort((a, b) => {
@@ -96,6 +114,19 @@ export function VisitTab({
     });
   }, [dayVisits]);
 
+  const toggleRequiredSkill = (skill: string) => {
+    setRequiredSkills((prev) =>
+      prev.includes(skill) ? prev.filter((s) => s !== skill) : [...prev, skill]
+    );
+  };
+
+  const addCustomRequiredSkill = () => {
+    const trimmed = customSkillInput.trim().slice(0, 30);
+    if (!trimmed) return;
+    setRequiredSkills((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+    setCustomSkillInput('');
+  };
+
   const applyClientFields = (client: ClientMaster) => {
     setSelectedClientId(client.id);
     setClientLabel(client.clientLabel);
@@ -103,6 +134,16 @@ export function VisitTab({
     setLocation(client.location);
     setRequiredHelperId(client.requiredHelperId || '');
     setCompatibility({ ...client.compatibility });
+    const prefG: GenderPreference =
+      client.preferredGender === 'female' || client.preferredGender === 'male'
+        ? client.preferredGender
+        : 'any';
+    const reqSk = Array.isArray(client.requiredSkills) ? [...client.requiredSkills] : [];
+    const reqSt: RequiredStaffCount = client.requiredStaff === 2 ? 2 : 1;
+    setPreferredGender(prefG);
+    setRequiredSkills(reqSk);
+    setRequiredStaff(reqSt);
+    setSpecialtyOpen(prefG !== 'any' || reqSk.length > 0 || reqSt === 2);
   };
 
   const openEditForm = (visit: Visit) => {
@@ -110,6 +151,14 @@ export function VisitTab({
     setEditingVisitId(visit.id);
     if (client) {
       applyClientFields(client);
+      const visitStaff: RequiredStaffCount = visit.requiredStaff === 2 ? 2 : 1;
+      setRequiredStaff(visitStaff);
+      const prefG: GenderPreference =
+        client.preferredGender === 'female' || client.preferredGender === 'male'
+          ? client.preferredGender
+          : 'any';
+      const reqSk = Array.isArray(client.requiredSkills) ? client.requiredSkills : [];
+      setSpecialtyOpen(prefG !== 'any' || reqSk.length > 0 || visitStaff === 2);
       if (client.memo && visit.memo.startsWith(client.memo + ' / ')) {
         setDayMemo(visit.memo.slice(client.memo.length + 3));
       } else if (!client.memo && visit.memo) {
@@ -125,7 +174,18 @@ export function VisitTab({
       setLocation(visit.location);
       setRequiredHelperId(visit.requiredHelperId || '');
       setCompatibility({ ...(visit.compatibility || {}) });
+      const prefG: GenderPreference =
+        visit.preferredGender === 'female' || visit.preferredGender === 'male'
+          ? visit.preferredGender
+          : 'any';
+      const reqSk = Array.isArray(visit.requiredSkills) ? [...visit.requiredSkills] : [];
+      const reqSt: RequiredStaffCount = visit.requiredStaff === 2 ? 2 : 1;
+      setPreferredGender(prefG);
+      setRequiredSkills(reqSk);
+      setRequiredStaff(reqSt);
+      setSpecialtyOpen(prefG !== 'any' || reqSk.length > 0 || reqSt === 2);
     }
+    setCustomSkillInput('');
     setWindowStart(visit.windowStart);
     setWindowEnd(visit.windowEnd);
     setDurationMin(visit.durationMin);
@@ -163,6 +223,11 @@ export function VisitTab({
     setDurationMin(60);
     setRequiredHelperId('');
     setCompatibility({});
+    setPreferredGender('any');
+    setRequiredSkills([]);
+    setRequiredStaff(1);
+    setCustomSkillInput('');
+    setSpecialtyOpen(false);
     setError(null);
     setFormOpen(true);
   };
@@ -170,6 +235,7 @@ export function VisitTab({
   const closeForm = () => {
     setFormOpen(false);
     setEditingVisitId(null);
+    setCustomSkillInput('');
     setError(null);
   };
 
@@ -181,6 +247,10 @@ export function VisitTab({
       setLocation(null);
       setRequiredHelperId('');
       setCompatibility({});
+      setPreferredGender('any');
+      setRequiredSkills([]);
+      setRequiredStaff(1);
+      setSpecialtyOpen(false);
       return;
     }
     const found = clientMap.get(val);
@@ -250,6 +320,11 @@ export function VisitTab({
       if (helperMap.has(hId)) cleanedCompat[hId] = lvl;
     });
 
+    const pendingCustom = customSkillInput.trim().slice(0, 30);
+    const finalSkills = pendingCustom && !requiredSkills.includes(pendingCustom)
+      ? [...requiredSkills, pendingCustom]
+      : requiredSkills;
+
     const client: ClientMaster = {
       id: clientId,
       clientLabel: trimmedLabel,
@@ -257,6 +332,9 @@ export function VisitTab({
       location,
       requiredHelperId: requiredHelperId || null,
       compatibility: cleanedCompat,
+      preferredGender,
+      requiredSkills: finalSkills,
+      requiredStaff,
     };
 
     const dailyVisit: DailyVisit = {
@@ -267,6 +345,7 @@ export function VisitTab({
       windowEnd,
       durationMin: dur,
       dayMemo: dayMemo.trim() || undefined,
+      requiredStaff,
     };
 
     onSaveVisit({ dailyVisit, client });
@@ -275,6 +354,13 @@ export function VisitTab({
 
   const missingPinCount = dayVisits.filter((v) => !v.location).length;
   const dateLabel = formatJapaneseDate(selectedDate);
+
+  const specialtySummaryParts: string[] = [];
+  if (requiredStaff === 2) specialtySummaryParts.push('2人介助');
+  if (preferredGender !== 'any') specialtySummaryParts.push(GENDER_PREF_LABELS[preferredGender]);
+  if (requiredSkills.length > 0) specialtySummaryParts.push(`必須資格 ${requiredSkills.length}件`);
+  const specialtySummary =
+    specialtySummaryParts.length > 0 ? specialtySummaryParts.join(' / ') : '指定なし・1名';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -487,6 +573,113 @@ export function VisitTab({
             />
           </div>
 
+          {/* Collapsible Specialty Conditions */}
+          <div className="specialty-box">
+            <button
+              id="btn-toggle-specialty"
+              type="button"
+              className="specialty-head"
+              aria-expanded={specialtyOpen}
+              onClick={() => setSpecialtyOpen((prev) => !prev)}
+            >
+              <span className="specialty-title">専門条件（性別・資格・2人介助）</span>
+              <span className="specialty-right">
+                <span className={`badge compact-badge ${specialtySummaryParts.length > 0 ? 'badge-info' : 'badge-neutral'}`}>
+                  {specialtySummary}
+                </span>
+                {specialtyOpen ? <IconChevronUp size={15} /> : <IconChevronDown size={15} />}
+              </span>
+            </button>
+
+            {specialtyOpen && (
+              <div className="specialty-body">
+                <div className="form-field">
+                  <span className="form-label">必要人数</span>
+                  <div className="segment-2-grid" role="radiogroup" aria-label="必要人数">
+                    {([1, 2] as RequiredStaffCount[]).map((cnt) => (
+                      <button
+                        key={cnt}
+                        id={`visit-staff-${cnt}`}
+                        type="button"
+                        role="radio"
+                        aria-checked={requiredStaff === cnt}
+                        className={`chip-btn${requiredStaff === cnt ? ' active' : ''}`}
+                        onClick={() => setRequiredStaff(cnt)}
+                      >
+                        {cnt === 1 ? '1名（通常）' : '2名（2人介助）'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="form-field">
+                  <span className="form-label">希望性別（共通）</span>
+                  <div className="segment-3-grid" role="radiogroup" aria-label="希望性別">
+                    {(['any', 'female', 'male'] as GenderPreference[]).map((pref) => (
+                      <button
+                        key={pref}
+                        id={`visit-gender-${pref}`}
+                        type="button"
+                        role="radio"
+                        aria-checked={preferredGender === pref}
+                        className={`chip-btn${preferredGender === pref ? ' active' : ''}`}
+                        onClick={() => setPreferredGender(pref)}
+                      >
+                        {GENDER_PREF_LABELS[pref]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="form-field">
+                  <span className="form-label">必須資格・スキル（共通・複数選択可）</span>
+                  <div className="skill-chip-grid">
+                    {skillOptions.map((skill) => {
+                      const active = requiredSkills.includes(skill);
+                      return (
+                        <button
+                          key={skill}
+                          type="button"
+                          aria-pressed={active}
+                          className={`skill-chip${active ? ' active' : ''}`}
+                          onClick={() => toggleRequiredSkill(skill)}
+                        >
+                          {active && <IconCheck size={12} />}
+                          <span>{skill}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="custom-skill-row">
+                    <input
+                      id="visit-custom-skill-input"
+                      className="input"
+                      type="text"
+                      placeholder="その他の必須資格・スキルを追加"
+                      value={customSkillInput}
+                      onChange={(e) => setCustomSkillInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addCustomRequiredSkill();
+                        }
+                      }}
+                      maxLength={30}
+                    />
+                    <button
+                      id="btn-add-visit-skill"
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={addCustomRequiredSkill}
+                    >
+                      追加
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="form-field">
             <label htmlFor="visit-day-memo" className="form-label">
               この日だけの連絡メモ（任意）
@@ -631,6 +824,12 @@ export function VisitTab({
                 helperName: helperMap.get(hId)!.name,
                 level: lvl,
               }));
+            const visitGender =
+              visit.preferredGender === 'female' || visit.preferredGender === 'male'
+                ? visit.preferredGender
+                : 'any';
+            const visitSkills = Array.isArray(visit.requiredSkills) ? visit.requiredSkills : [];
+            const isTwoPerson = visit.requiredStaff === 2;
 
             return (
               <article key={visit.id} className="compact-visit-card">
@@ -675,6 +874,19 @@ export function VisitTab({
 
                 <div className="compact-visit-bottom">
                   <div className="compact-visit-chips">
+                    {isTwoPerson && (
+                      <span className="badge badge-two-person compact-badge">2人介助</span>
+                    )}
+                    {visitGender !== 'any' && (
+                      <span className="badge badge-info compact-badge">
+                        {GENDER_PREF_LABELS[visitGender]}
+                      </span>
+                    )}
+                    {visitSkills.map((sk) => (
+                      <span key={sk} className="badge badge-primary compact-badge">
+                        {sk}
+                      </span>
+                    ))}
                     {reqHelper && (
                       <span className="badge badge-info compact-badge">必須：{reqHelper.name}</span>
                     )}

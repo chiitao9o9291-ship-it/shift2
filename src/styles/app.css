@@ -3500,4 +3500,236 @@ textarea:focus-visible {
   bottom: auto;
 }
 
+/* =========================================================
+   Phase 3-C: Gender, Skills, 2-Person Care & Sudden Absence Reassignment
+   ========================================================= */
+
+.segment-2-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.segment-3-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.segment-2-grid .chip-btn,
+.segment-3-grid .chip-btn {
+  min-width: 0;
+  min-height: 40px;
+  justify-content: center;
+  text-align: center;
+  padding: 5px 6px;
+}
+
+.skill-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 700;
+  transition: all 0.12s ease;
+}
+
+.skill-chip:hover {
+  background: var(--bg-subtle);
+}
+
+.skill-chip.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+}
+
+.custom-skill-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.custom-skill-row .input {
+  min-height: 40px;
+  font-size: 0.85rem;
+}
+
+.custom-skill-row .btn {
+  min-height: 40px;
+  white-space: nowrap;
+}
+
+.compact-skill-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+/* Collapsible Specialty Conditions Box in VisitTab */
+.specialty-box {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+.specialty-head {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 11px;
+  border: none;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+  color: var(--text-main);
+}
+
+.specialty-head:hover {
+  background: var(--bg-subtle);
+}
+
+.specialty-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.specialty-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.specialty-body {
+  padding: 10px 11px 12px;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+/* 2-person care badge (distinct purple-indigo tone) */
+.badge-two-person {
+  background: #f5f3ff;
+  border: 1px solid #c4b5fd;
+  color: #5b21b6;
+}
+
+/* Timeline 2-person mini pill */
+.tl-block-two-pill {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.28);
+  font-size: 0.6rem;
+  font-weight: 800;
+  line-height: 1.3;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.timeline-visit-block.has-error .tl-block-two-pill,
+.timeline-visit-block.has-warn .tl-block-two-pill {
+  background: rgba(91, 33, 182, 0.14);
+  color: #5b21b6;
+}
+
+/* Dual-color 2-person care map marker */
+.map-visit-marker-pair {
+  width: 36px;
+  height: 36px;
+  font-size: 0.72rem;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+
+.adjust-helper-disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+  background: var(--bg-app);
+}
+
+/* Sudden Absence Reassignment Modal */
+.absence-preview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.absence-preview-heading {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: var(--text-main);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.absence-change-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.absence-change-card {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.absence-change-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.9rem;
+}
+
+.absence-change-arrow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.absence-from {
+  color: var(--text-muted);
+}
+
+.absence-arrow-mark {
+  color: var(--primary);
+  font-weight: 900;
+}
+
+.absence-to {
+  color: var(--primary-hover);
+}
+
+
 

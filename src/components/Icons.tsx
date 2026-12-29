@@ -322,4 +322,25 @@ export function IconBarChart({ size = 15, className }: IconProps) {
   );
 }
 
+export function IconUserX({ size = 15, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <circle cx="9.5" cy="7.5" r="3.5" />
+      <path d="M3 19.5a6.5 6.5 0 0 1 13 0" />
+      <path d="m17 10 4 4M21 10l-4 4" />
+    </svg>
+  );
+}
+
+export function IconBadgeCheck({ size = 15, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M12 2.5 14.8 4l3.1-.1 1.4 2.8 2.8 1.4-.1 3.1 1.5 2.8-1.5 2.8.1 3.1-2.8 1.4-1.4 2.8-3.1-.1L12 21.5 9.2 20l-3.1.1-1.4-2.8L1.9 15.9 2 12.8.5 10 2 7.2 1.9 4.1l2.8-1.4L6.1 -.1" opacity="0" />
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="m8.8 12.2 2.1 2.1 4.4-4.4" />
+    </svg>
+  );
+}
+
+
 

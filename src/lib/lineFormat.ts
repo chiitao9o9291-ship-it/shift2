@@ -1,5 +1,6 @@
 import {
   TRAVEL_MODE_LABELS,
+  getVisitRequiredStaff,
   type Helper,
   type RoutePlanResult,
   type Visit,
@@ -16,7 +17,7 @@ export interface LineFormatOptions {
 }
 
 /**
- * Formats the current route plan (including manual edits, breaks, and warnings)
+ * Formats the current route plan (including manual edits, breaks, 2-person pairs, and warnings)
  * as readable plain text ready to paste into LINE or chat apps.
  */
 export function formatRouteForLine(
@@ -78,13 +79,29 @@ export function formatRouteForLine(
       }
 
       const badges: string[] = [];
+      const isTwoPerson = stop.requiredStaff === 2 || getVisitRequiredStaff(visit) === 2;
+      if (isTwoPerson) {
+        const partnerNames = (stop.partnerHelperIds ?? [])
+          .map((id) => helperMap.get(id)?.name)
+          .filter((n): n is string => Boolean(n));
+        if (partnerNames.length > 0) {
+          badges.push(`2人介助・ペア：${partnerNames.join('・')}`);
+        } else {
+          badges.push('2人介助・あと1名不足');
+        }
+      }
+
       if (stop.compatibility === 'preferred') badges.push('◎');
       if (stop.compatibility === 'avoid') badges.push('△回避');
 
       const warnings = stop.manualWarnings ?? [];
       if (warnings.length > 0) {
         const warnLabels = warnings
-          .filter((w) => w.kind !== 'compatibility-avoid')
+          .filter(
+            (w) =>
+              w.kind !== 'compatibility-avoid' &&
+              !(isTwoPerson && w.kind === 'two-person-shortage')
+          )
           .map((w) => STOP_WARNING_BADGE_LABELS[w.kind]);
         if (warnLabels.length > 0) {
           badges.push(`⚠要確認:${Array.from(new Set(warnLabels)).join('・')}`);
@@ -113,9 +130,13 @@ export function formatRouteForLine(
 
   if (!targetHelperId && routeResult.unassigned.length > 0) {
     lines.push('');
-    lines.push(`※未割当：${routeResult.unassigned.length}件`);
+    lines.push(`※未割当・不足：${routeResult.unassigned.length}件`);
     for (const u of routeResult.unassigned) {
-      lines.push(`  ・${u.clientLabel}`);
+      const shortageText =
+        u.requiredStaff === 2
+          ? `（2人介助：あと${u.shortfallCount ?? 2}名不足）`
+          : '';
+      lines.push(`  ・${u.clientLabel}${shortageText}`);
     }
   }
 

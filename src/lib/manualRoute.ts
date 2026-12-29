@@ -1,6 +1,11 @@
 import {
+  GENDER_PREF_LABELS,
   getHelperTimeSlots,
+  getMissingSkills,
   getVisitCompatibility,
+  getVisitPreferredGender,
+  getVisitRequiredStaff,
+  matchesGenderRequirement,
   type Helper,
   type HelperRoute,
   type RoutePlanResult,
@@ -25,6 +30,10 @@ export const STOP_WARNING_BADGE_LABELS: Record<StopWarningKind, string> = {
   'required-helper-mismatch': '必須不一致',
   'helper-off': '休み',
   'missing-pin': 'ピン未設定',
+  'gender-mismatch': '性別不一致',
+  'missing-skill': '資格不足',
+  'two-person-shortage': '2人介助不足',
+  'two-person-time-mismatch': '同時刻不一致',
 };
 
 interface ParsedSlot {
@@ -115,7 +124,8 @@ export function evaluateManualSequence(
   visitIds: string[],
   visitMap: Map<string, Visit>,
   helperMap: Map<string, Helper>,
-  settings: TravelSettings
+  settings: TravelSettings,
+  fixedStartByVisitId?: ReadonlyMap<string, number>
 ): ManualSequenceEvaluation {
   const safeSettings = sanitizeSettings(settings);
   const slotInfo = getParsedSlots(helper);
@@ -142,6 +152,7 @@ export function evaluateManualSequence(
 
     const warnings: StopWarning[] = [];
     const compat = getVisitCompatibility(visit, helper.id);
+    const reqStaff = getVisitRequiredStaff(visit);
 
     if (helper.working === false) {
       pushUniqueWarning(warnings, {
@@ -159,13 +170,32 @@ export function evaluateManualSequence(
       });
     }
 
-    if (visit.requiredHelperId && visit.requiredHelperId !== helper.id) {
+    // For 2-person care, requiredHelperId is validated at plan level (so partner #2 is not falsely flagged)
+    if (reqStaff === 1 && visit.requiredHelperId && visit.requiredHelperId !== helper.id) {
       const reqHelper = helperMap.get(visit.requiredHelperId);
       const reqName = reqHelper ? reqHelper.name : '別のヘルパー';
       pushUniqueWarning(warnings, {
         kind: 'required-helper-mismatch',
         severity: 'error',
         message: `必須ヘルパー「${reqName}」以外が割り当てられています。`,
+      });
+    }
+
+    if (!matchesGenderRequirement(helper, visit)) {
+      const prefLabel = GENDER_PREF_LABELS[getVisitPreferredGender(visit)];
+      pushUniqueWarning(warnings, {
+        kind: 'gender-mismatch',
+        severity: 'error',
+        message: `希望性別（${prefLabel}）の条件と一致していません。`,
+      });
+    }
+
+    const missingSkills = getMissingSkills(helper, visit);
+    if (missingSkills.length > 0) {
+      pushUniqueWarning(warnings, {
+        kind: 'missing-skill',
+        severity: 'error',
+        message: `必須資格・スキル（${missingSkills.join('・')}）が不足しています。`,
       });
     }
 
@@ -202,8 +232,10 @@ export function evaluateManualSequence(
       parsedEnd - parsedStart < durationMin;
 
     const windowStart = parsedStart ?? 9 * 60;
-    const windowEnd = parsedEnd !== null && parsedEnd > windowStart ? parsedEnd : windowStart + durationMin;
+    const windowEnd =
+      parsedEnd !== null && parsedEnd > windowStart ? parsedEnd : windowStart + durationMin;
     const latestValidStart = windowEnd - durationMin;
+    const fixedStart: number | undefined = fixedStartByVisitId?.get(visit.id);
 
     if (windowInvalid) {
       pushUniqueWarning(warnings, {
@@ -224,17 +256,28 @@ export function evaluateManualSequence(
       let travelMin = 0;
       let distanceKm = 0;
       if (lastVisit?.location && visit.location) {
-        const est = estimateTravel(lastVisit.location, visit.location, helper.travelMode, safeSettings);
+        const est = estimateTravel(
+          lastVisit.location,
+          visit.location,
+          helper.travelMode,
+          safeSettings
+        );
         travelMin = est.minutes;
         distanceKm = est.distanceKm;
       }
       const departPrevMin: number = lastStop.serviceEndMin;
       const arrivalMin: number = departPrevMin + travelMin;
-      const serviceStartMin: number = Math.max(arrivalMin, windowStart);
+      const serviceStartMin: number =
+        fixedStart !== undefined ? fixedStart : Math.max(arrivalMin, windowStart);
       const waitMin: number = Math.max(0, serviceStartMin - arrivalMin);
       const serviceEndMin: number = serviceStartMin + durationMin;
 
+      const fixedOk =
+        fixedStart === undefined ||
+        (arrivalMin <= fixedStart && fixedStart >= windowStart && fixedStart >= slot.startMin);
+
       if (
+        fixedOk &&
         arrivalMin <= slot.endMin &&
         serviceEndMin <= slot.endMin &&
         serviceEndMin <= windowEnd &&
@@ -256,6 +299,7 @@ export function evaluateManualSequence(
             compat === 'avoid' ? '手動調整により「△ できれば避ける」担当で配置中。' : undefined,
           slotIndex: currentSlotIdx,
           afterBreak: false,
+          requiredStaff: reqStaff === 2 ? 2 : undefined,
         };
       }
     }
@@ -270,25 +314,41 @@ export function evaluateManualSequence(
         let fromBase = false;
 
         if (visit.location && helper.baseLocation) {
-          const est = estimateTravel(helper.baseLocation, visit.location, helper.travelMode, safeSettings);
+          const est = estimateTravel(
+            helper.baseLocation,
+            visit.location,
+            helper.travelMode,
+            safeSettings
+          );
           travelMin = est.minutes;
           distanceKm = est.distanceKm;
           fromBase = true;
         } else if (visit.location && lastVisit?.location) {
-          const est = estimateTravel(lastVisit.location, visit.location, helper.travelMode, safeSettings);
+          const est = estimateTravel(
+            lastVisit.location,
+            visit.location,
+            helper.travelMode,
+            safeSettings
+          );
           travelMin = est.minutes;
           distanceKm = est.distanceKm;
           fromBase = false;
         }
 
         const earliestArrival: number = slot.startMin + travelMin;
-        const serviceStartMin: number = Math.max(earliestArrival, windowStart);
+        const serviceStartMin: number =
+          fixedStart !== undefined ? fixedStart : Math.max(earliestArrival, windowStart);
         const departPrevMin: number = Math.max(slot.startMin, serviceStartMin - travelMin);
         const arrivalMin: number = departPrevMin + travelMin;
         const waitMin: number = Math.max(0, serviceStartMin - arrivalMin);
         const serviceEndMin: number = serviceStartMin + durationMin;
 
+        const fixedOk =
+          fixedStart === undefined ||
+          (earliestArrival <= fixedStart && fixedStart >= windowStart && fixedStart >= slot.startMin);
+
         if (
+          fixedOk &&
           departPrevMin >= slot.startMin &&
           serviceEndMin <= slot.endMin &&
           serviceEndMin <= windowEnd
@@ -313,6 +373,7 @@ export function evaluateManualSequence(
             afterBreak: isAfterBreak,
             breakStartMin: isAfterBreak ? prevSlotEnd : undefined,
             breakEndMin: isAfterBreak ? slot.startMin : undefined,
+            requiredStaff: reqStaff === 2 ? 2 : undefined,
           };
           placedSlotIdx = k;
           break;
@@ -336,13 +397,14 @@ export function evaluateManualSequence(
         slots.length > 0 ? slots[Math.min(currentSlotIdx, slots.length - 1)] : null;
       let nextSlotIdx: number = Math.min(currentSlotIdx, Math.max(0, slots.length - 1));
 
+      const anchorTargetStart = fixedStart ?? windowStart;
+
       if (lastStop !== null) {
-        // Check if moving cleanly to a later slot after a break makes sense
         let breakTargetK = -1;
         for (let k = currentSlotIdx + 1; k < slots.length; k++) {
           if (
-            windowStart >= (slots[currentSlotIdx]?.endMin ?? 0) &&
-            slots[k].endMin > windowStart
+            anchorTargetStart >= (slots[currentSlotIdx]?.endMin ?? 0) &&
+            slots[k].endMin > anchorTargetStart
           ) {
             breakTargetK = k;
             break;
@@ -358,12 +420,22 @@ export function evaluateManualSequence(
           nextSlotIdx = breakTargetK;
 
           if (visit.location && helper.baseLocation) {
-            const est = estimateTravel(helper.baseLocation, visit.location, helper.travelMode, safeSettings);
+            const est = estimateTravel(
+              helper.baseLocation,
+              visit.location,
+              helper.travelMode,
+              safeSettings
+            );
             travelMin = est.minutes;
             distanceKm = est.distanceKm;
             fromBase = true;
           } else if (visit.location && lastVisit?.location) {
-            const est = estimateTravel(lastVisit.location, visit.location, helper.travelMode, safeSettings);
+            const est = estimateTravel(
+              lastVisit.location,
+              visit.location,
+              helper.travelMode,
+              safeSettings
+            );
             travelMin = est.minutes;
             distanceKm = est.distanceKm;
             fromBase = false;
@@ -371,43 +443,52 @@ export function evaluateManualSequence(
 
           departPrevMin = targetSlot.startMin;
           arrivalMin = departPrevMin + travelMin;
-          serviceStartMin = Math.max(arrivalMin, windowStart);
+          serviceStartMin = Math.max(arrivalMin, anchorTargetStart);
           serviceEndMin = serviceStartMin + durationMin;
         } else {
-          // Chain directly after the previous stop
           afterBreak = false;
           if (visit.location && lastVisit?.location) {
-            const est = estimateTravel(lastVisit.location, visit.location, helper.travelMode, safeSettings);
+            const est = estimateTravel(
+              lastVisit.location,
+              visit.location,
+              helper.travelMode,
+              safeSettings
+            );
             travelMin = est.minutes;
             distanceKm = est.distanceKm;
           }
           departPrevMin = lastStop.serviceEndMin;
           arrivalMin = departPrevMin + travelMin;
-          serviceStartMin = Math.max(arrivalMin, windowStart);
+          serviceStartMin = Math.max(arrivalMin, anchorTargetStart);
           serviceEndMin = serviceStartMin + durationMin;
         }
       } else {
-        // First stop of the route
         if (visit.location && helper.baseLocation) {
-          const est = estimateTravel(helper.baseLocation, visit.location, helper.travelMode, safeSettings);
+          const est = estimateTravel(
+            helper.baseLocation,
+            visit.location,
+            helper.travelMode,
+            safeSettings
+          );
           travelMin = est.minutes;
           distanceKm = est.distanceKm;
           fromBase = true;
         }
 
         if (slots.length > 0) {
-          // Pick the best matching/nearest slot for the desired window
           let bestIdx = 0;
           let bestDist = Infinity;
           for (let k = 0; k < slots.length; k++) {
             const s = slots[k];
-            if (windowStart >= s.startMin && windowStart < s.endMin) {
+            if (anchorTargetStart >= s.startMin && anchorTargetStart < s.endMin) {
               bestIdx = k;
               bestDist = 0;
               break;
             }
             const dist =
-              windowStart < s.startMin ? s.startMin - windowStart : windowStart - s.endMin;
+              anchorTargetStart < s.startMin
+                ? s.startMin - anchorTargetStart
+                : anchorTargetStart - s.endMin;
             if (dist < bestDist) {
               bestDist = dist;
               bestIdx = k;
@@ -416,31 +497,30 @@ export function evaluateManualSequence(
           activeSlot = slots[bestIdx];
           nextSlotIdx = bestIdx;
 
-          const startsBeforeFirstShift = windowStart < slots[0].startMin;
+          const startsBeforeFirstShift = anchorTargetStart < slots[0].startMin;
           const startsInsideBreak = breaks.some(
-            (b) => windowStart >= b.startMin && windowStart < b.endMin
+            (b) => anchorTargetStart >= b.startMin && anchorTargetStart < b.endMin
           );
 
           if (startsBeforeFirstShift || startsInsideBreak) {
-            // Visually anchor at desired start time so the timeline clearly shows the overlap
-            serviceStartMin = windowStart;
-            serviceEndMin = windowStart + durationMin;
+            serviceStartMin = anchorTargetStart;
+            serviceEndMin = anchorTargetStart + durationMin;
             departPrevMin = Math.max(0, serviceStartMin - travelMin);
             arrivalMin = serviceStartMin;
           } else if (activeSlot.startMin <= latestValidStart) {
             departPrevMin = activeSlot.startMin;
             arrivalMin = departPrevMin + travelMin;
-            serviceStartMin = Math.max(arrivalMin, windowStart);
+            serviceStartMin = Math.max(arrivalMin, anchorTargetStart);
             serviceEndMin = serviceStartMin + durationMin;
           } else {
-            serviceStartMin = windowStart;
-            serviceEndMin = windowStart + durationMin;
+            serviceStartMin = anchorTargetStart;
+            serviceEndMin = anchorTargetStart + durationMin;
             departPrevMin = Math.max(0, serviceStartMin - travelMin);
             arrivalMin = serviceStartMin;
           }
         } else {
-          serviceStartMin = windowStart;
-          serviceEndMin = windowStart + durationMin;
+          serviceStartMin = anchorTargetStart;
+          serviceEndMin = anchorTargetStart + durationMin;
           departPrevMin = Math.max(0, serviceStartMin - travelMin);
           arrivalMin = serviceStartMin;
         }
@@ -448,10 +528,8 @@ export function evaluateManualSequence(
 
       const waitMin = Math.max(0, serviceStartMin - arrivalMin);
 
-      // Attach precise timing warnings
       let hasHardTimingWarning = false;
 
-      // 1. Time overlap with previous stop
       if (lastStop !== null && !afterBreak && lastStop.serviceEndMin > latestValidStart) {
         hasHardTimingWarning = true;
         const prevLabel = lastVisit ? `「${lastVisit.clientLabel}」` : '前の訪問';
@@ -468,7 +546,6 @@ export function evaluateManualSequence(
         });
       }
 
-      // 2. Insufficient travel time
       const sequentialTravelShort =
         lastStop !== null &&
         !afterBreak &&
@@ -503,7 +580,6 @@ export function evaluateManualSequence(
         });
       }
 
-      // 3. Break overlap
       for (const b of breaks) {
         const serviceHitsBreak = rangesOverlap(serviceStartMin, serviceEndMin, b.startMin, b.endMin);
         const travelHitsBreak =
@@ -521,7 +597,6 @@ export function evaluateManualSequence(
         }
       }
 
-      // 4. Outside shift bounds
       if (slots.length > 0) {
         const firstStart = slots[0].startMin;
         const lastEnd = slots[slots.length - 1].endMin;
@@ -542,7 +617,6 @@ export function evaluateManualSequence(
         }
       }
 
-      // 5. Window overrun fallback
       if (!hasHardTimingWarning && serviceEndMin > windowEnd) {
         pushUniqueWarning(warnings, {
           kind: 'window-overrun',
@@ -572,6 +646,7 @@ export function evaluateManualSequence(
         breakStartMin,
         breakEndMin,
         manualWarnings: warnings.length > 0 ? warnings : undefined,
+        requiredStaff: reqStaff === 2 ? 2 : undefined,
       };
       placedSlotIdx = nextSlotIdx;
     } else if (warnings.length > 0) {
@@ -621,7 +696,8 @@ export function findRecommendedInsertIndex(
   visitId: string,
   visitMap: Map<string, Visit>,
   helperMap: Map<string, Helper>,
-  settings: TravelSettings
+  settings: TravelSettings,
+  fixedStartByVisitId?: ReadonlyMap<string, number>
 ): number {
   const targetVisit = visitMap.get(visitId);
   const targetStart = targetVisit ? parseTimeToMin(targetVisit.windowStart) ?? 0 : 0;
@@ -643,7 +719,14 @@ export function findRecommendedInsertIndex(
       visitId,
       ...existingVisitIds.slice(pos),
     ];
-    const evalRes = evaluateManualSequence(helper, candidate, visitMap, helperMap, settings);
+    const evalRes = evaluateManualSequence(
+      helper,
+      candidate,
+      visitMap,
+      helperMap,
+      settings,
+      fixedStartByVisitId
+    );
     const score: [number, number, number, number] = [
       evalRes.errorStopCount,
       evalRes.warningStopCount,
@@ -685,21 +768,42 @@ function buildRouteSequences(
   return map;
 }
 
+function buildPartnerFixedStarts(
+  currentResult: RoutePlanResult,
+  visitId: string,
+  excludeHelperId?: string
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const r of currentResult.routes) {
+    if (excludeHelperId && r.helperId === excludeHelperId) continue;
+    const stop = r.stops.find((s) => s.visitId === visitId);
+    if (stop) {
+      map.set(visitId, stop.serviceStartMin);
+      break;
+    }
+  }
+  return map;
+}
+
 function makeManualUnassignedEntry(
   visit: Visit,
   prevEntry?: UnassignedVisit
 ): UnassignedVisit {
   if (prevEntry) return prevEntry;
+  const reqStaff = getVisitRequiredStaff(visit);
   return {
     visitId: visit.id,
     clientLabel: visit.clientLabel,
     reasons: ['手動操作により未割当へ戻されました。'],
     suggestion: '「手動で割り当てる」ボタンから任意のヘルパー・順番に配置できます。',
+    requiredStaff: reqStaff === 2 ? 2 : undefined,
+    shortfallCount: reqStaff === 2 ? 2 : undefined,
   };
 }
 
 /**
- * Rebuilds the entire RoutePlanResult after a manual adjustment to helper sequences.
+ * Rebuilds the entire RoutePlanResult after a manual adjustment or sudden absence reassignment.
+ * Supports synchronized 2-person care across 2 distinct helpers, partner linkage, and shortfall warnings.
  */
 export function recalculateManualRoutePlan(
   currentResult: RoutePlanResult,
@@ -707,7 +811,8 @@ export function recalculateManualRoutePlan(
   helpers: Helper[],
   visits: Visit[],
   settings: TravelSettings,
-  manualUnassignedReasons?: Map<string, UnassignedVisit>
+  manualUnassignedReasons?: Map<string, UnassignedVisit>,
+  fixedStartByVisitId?: ReadonlyMap<string, number>
 ): RoutePlanResult {
   const helperMap = new Map<string, Helper>(helpers.map((h) => [h.id, h]));
   const visitMap = new Map<string, Visit>(visits.map((v) => [v.id, v]));
@@ -715,31 +820,39 @@ export function recalculateManualRoutePlan(
     currentResult.unassigned.map((u) => [u.visitId, u])
   );
 
-  const assignedVisitIds = new Set<string>();
+  // Track how many distinct helpers hold each visit (up to requiredStaff)
+  const visitAssignedHelpers = new Map<string, string[]>();
   let totalTravelMin = 0;
   let totalDistanceKm = 0;
-  let assignedCount = 0;
   let avoidAssignedCount = 0;
   let preferredAssignedCount = 0;
-  let warningStopCount = 0;
-  let errorStopCount = 0;
 
   const routes: HelperRoute[] = helpers.map((helper) => {
     const rawSeq = nextSeqMap.get(helper.id) ?? [];
+    const seenInHelper = new Set<string>();
     const uniqueSeq = rawSeq.filter((id) => {
-      if (!visitMap.has(id) || assignedVisitIds.has(id)) return false;
-      assignedVisitIds.add(id);
+      const visit = visitMap.get(id);
+      if (!visit || seenInHelper.has(id)) return false;
+      const existingHelpers = visitAssignedHelpers.get(id) ?? [];
+      if (existingHelpers.length >= getVisitRequiredStaff(visit)) return false;
+      seenInHelper.add(id);
+      existingHelpers.push(helper.id);
+      visitAssignedHelpers.set(id, existingHelpers);
       return true;
     });
 
-    const evalRes = evaluateManualSequence(helper, uniqueSeq, visitMap, helperMap, settings);
+    const evalRes = evaluateManualSequence(
+      helper,
+      uniqueSeq,
+      visitMap,
+      helperMap,
+      settings,
+      fixedStartByVisitId
+    );
     totalTravelMin += evalRes.totalTravelMin;
     totalDistanceKm += evalRes.totalDistanceKm;
-    assignedCount += evalRes.stops.length;
     avoidAssignedCount += evalRes.avoidCount;
     preferredAssignedCount += evalRes.preferredCount;
-    warningStopCount += evalRes.warningStopCount;
-    errorStopCount += evalRes.errorStopCount;
 
     return {
       helperId: helper.id,
@@ -751,9 +864,121 @@ export function recalculateManualRoutePlan(
     };
   });
 
-  const unassigned: UnassignedVisit[] = [];
+  // Plan-level 2-person care post-pass (partnerHelperIds, shortage, time mismatch, requiredHelperId)
+  const shortfallUnassigned = new Map<string, UnassignedVisit>();
   for (const visit of visits) {
-    if (assignedVisitIds.has(visit.id)) continue;
+    if (getVisitRequiredStaff(visit) !== 2) continue;
+    const assignedHelperIds = visitAssignedHelpers.get(visit.id) ?? [];
+
+    const stopEntries: Array<{ helperId: string; stop: RouteStop }> = [];
+    for (const r of routes) {
+      const found = r.stops.find((s) => s.visitId === visit.id);
+      if (found) stopEntries.push({ helperId: r.helperId, stop: found });
+    }
+
+    for (const entry of stopEntries) {
+      const partnerIds = assignedHelperIds.filter((id) => id !== entry.helperId);
+      entry.stop.requiredStaff = 2;
+      entry.stop.partnerHelperIds = partnerIds;
+    }
+
+    if (visit.requiredHelperId && assignedHelperIds.length > 0 && !assignedHelperIds.includes(visit.requiredHelperId)) {
+      const reqName = helperMap.get(visit.requiredHelperId)?.name ?? '別のヘルパー';
+      for (const entry of stopEntries) {
+        const list = entry.stop.manualWarnings ? [...entry.stop.manualWarnings] : [];
+        pushUniqueWarning(list, {
+          kind: 'required-helper-mismatch',
+          severity: 'error',
+          message: `必須ヘルパー「${reqName}」が2人介助のペアに含まれていません。`,
+        });
+        entry.stop.manualWarnings = list;
+      }
+    }
+
+    if (assignedHelperIds.length === 1) {
+      const onlyHelperName = helperMap.get(assignedHelperIds[0])?.name ?? '1名';
+      for (const entry of stopEntries) {
+        const list = entry.stop.manualWarnings ? [...entry.stop.manualWarnings] : [];
+        pushUniqueWarning(list, {
+          kind: 'two-person-shortage',
+          severity: 'error',
+          message: '2人介助：あと1名不足しています（現在 1 / 2名）。',
+        });
+        entry.stop.manualWarnings = list;
+      }
+      const custom = manualUnassignedReasons?.get(visit.id);
+      shortfallUnassigned.set(visit.id, {
+        visitId: visit.id,
+        clientLabel: visit.clientLabel,
+        reasons: custom?.reasons?.length
+          ? custom.reasons
+          : [
+              `2人介助：あと1名不足しています（現在は「${onlyHelperName}」の1名のみ配置中）。`,
+            ],
+        suggestion:
+          custom?.suggestion ||
+          '「手動で割り当てる」ボタンから、もう1名のヘルパーを同じ時間帯に追加してください。',
+        requiredStaff: 2,
+        shortfallCount: 1,
+      });
+    } else if (stopEntries.length >= 2) {
+      const [first, second] = stopEntries;
+      if (
+        first.stop.serviceStartMin !== second.stop.serviceStartMin ||
+        first.stop.serviceEndMin !== second.stop.serviceEndMin
+      ) {
+        const firstName = helperMap.get(first.helperId)?.name ?? '相手';
+        const secondName = helperMap.get(second.helperId)?.name ?? '相手';
+
+        const list1 = first.stop.manualWarnings ? [...first.stop.manualWarnings] : [];
+        pushUniqueWarning(list1, {
+          kind: 'two-person-time-mismatch',
+          severity: 'error',
+          message: `2人介助の時刻がペア相手「${secondName}」（${formatMinToTime(
+            second.stop.serviceStartMin
+          )}〜${formatMinToTime(second.stop.serviceEndMin)}）とずれています。`,
+        });
+        first.stop.manualWarnings = list1;
+
+        const list2 = second.stop.manualWarnings ? [...second.stop.manualWarnings] : [];
+        pushUniqueWarning(list2, {
+          kind: 'two-person-time-mismatch',
+          severity: 'error',
+          message: `2人介助の時刻がペア相手「${firstName}」（${formatMinToTime(
+            first.stop.serviceStartMin
+          )}〜${formatMinToTime(first.stop.serviceEndMin)}）とずれています。`,
+        });
+        second.stop.manualWarnings = list2;
+      }
+    }
+  }
+
+  let warningStopCount = 0;
+  let errorStopCount = 0;
+  for (const r of routes) {
+    for (const s of r.stops) {
+      if (s.manualWarnings && s.manualWarnings.length > 0) {
+        warningStopCount += 1;
+        if (s.manualWarnings.some((w) => w.severity === 'error')) {
+          errorStopCount += 1;
+        }
+      }
+    }
+  }
+
+  const unassigned: UnassignedVisit[] = [];
+  let assignedCount = 0;
+  for (const visit of visits) {
+    const reqStaff = getVisitRequiredStaff(visit);
+    const assignedCountForVisit = (visitAssignedHelpers.get(visit.id) ?? []).length;
+    if (assignedCountForVisit >= reqStaff) {
+      assignedCount += 1;
+      continue;
+    }
+    if (shortfallUnassigned.has(visit.id)) {
+      unassigned.push(shortfallUnassigned.get(visit.id)!);
+      continue;
+    }
     const custom = manualUnassignedReasons?.get(visit.id);
     unassigned.push(makeManualUnassignedEntry(visit, custom ?? prevUnassignedMap.get(visit.id)));
   }
@@ -783,21 +1008,53 @@ export function moveStopToHelper(
   targetIndex: number,
   helpers: Helper[],
   visits: Visit[],
-  settings: TravelSettings
+  settings: TravelSettings,
+  sourceHelperId?: string
 ): RoutePlanResult {
+  const visit = visits.find((v) => v.id === visitId);
+  const isTwoPerson = visit ? getVisitRequiredStaff(visit) === 2 : false;
   const seqMap = buildRouteSequences(currentResult, helpers);
-  for (const [hId, seq] of seqMap.entries()) {
+
+  if (sourceHelperId) {
+    // Only remove from the specific source helper so a 2-person partner remains intact
+    const srcSeq = seqMap.get(sourceHelperId) ?? [];
     seqMap.set(
-      hId,
-      seq.filter((id) => id !== visitId)
+      sourceHelperId,
+      srcSeq.filter((id) => id !== visitId)
     );
+  } else {
+    for (const [hId, seq] of seqMap.entries()) {
+      seqMap.set(
+        hId,
+        seq.filter((id) => id !== visitId)
+      );
+    }
   }
+
   const targetSeq = [...(seqMap.get(targetHelperId) ?? [])];
+  // Guard against placing the same 2-person visit twice on the same helper
+  if (isTwoPerson && targetSeq.includes(visitId)) {
+    return currentResult;
+  }
+
   const clampedIdx = Math.max(0, Math.min(targetIndex, targetSeq.length));
   targetSeq.splice(clampedIdx, 0, visitId);
   seqMap.set(targetHelperId, targetSeq);
 
-  return recalculateManualRoutePlan(currentResult, seqMap, helpers, visits, settings);
+  const fixedStarts =
+    isTwoPerson && sourceHelperId
+      ? buildPartnerFixedStarts(currentResult, visitId, sourceHelperId)
+      : undefined;
+
+  return recalculateManualRoutePlan(
+    currentResult,
+    seqMap,
+    helpers,
+    visits,
+    settings,
+    undefined,
+    fixedStarts
+  );
 }
 
 export function reorderStopInHelper(
@@ -809,7 +1066,16 @@ export function reorderStopInHelper(
   visits: Visit[],
   settings: TravelSettings
 ): RoutePlanResult {
-  return moveStopToHelper(currentResult, visitId, helperId, newIndex, helpers, visits, settings);
+  return moveStopToHelper(
+    currentResult,
+    visitId,
+    helperId,
+    newIndex,
+    helpers,
+    visits,
+    settings,
+    helperId
+  );
 }
 
 export function unassignStop(
@@ -817,25 +1083,55 @@ export function unassignStop(
   visitId: string,
   helpers: Helper[],
   visits: Visit[],
-  settings: TravelSettings
+  settings: TravelSettings,
+  sourceHelperId?: string
 ): RoutePlanResult {
+  const visit = visits.find((v) => v.id === visitId);
+  const isTwoPerson = visit ? getVisitRequiredStaff(visit) === 2 : false;
   const seqMap = buildRouteSequences(currentResult, helpers);
-  for (const [hId, seq] of seqMap.entries()) {
+
+  if (sourceHelperId) {
+    const srcSeq = seqMap.get(sourceHelperId) ?? [];
     seqMap.set(
-      hId,
-      seq.filter((id) => id !== visitId)
+      sourceHelperId,
+      srcSeq.filter((id) => id !== visitId)
     );
+  } else {
+    for (const [hId, seq] of seqMap.entries()) {
+      seqMap.set(
+        hId,
+        seq.filter((id) => id !== visitId)
+      );
+    }
   }
 
-  const visit = visits.find((v) => v.id === visitId);
   const customMap = new Map<string, UnassignedVisit>();
   if (visit) {
-    customMap.set(visitId, {
-      visitId: visit.id,
-      clientLabel: visit.clientLabel,
-      reasons: ['手動操作により未割当へ戻しました。'],
-      suggestion: '「手動で割り当てる」ボタンから別のヘルパーや時間帯に配置できます。',
-    });
+    const remainingHelpers = Array.from(seqMap.entries())
+      .filter(([, seq]) => seq.includes(visitId))
+      .map(([hId]) => helpers.find((h) => h.id === hId)?.name ?? hId);
+
+    if (isTwoPerson && remainingHelpers.length === 1) {
+      customMap.set(visitId, {
+        visitId: visit.id,
+        clientLabel: visit.clientLabel,
+        reasons: [
+          `2人介助：あと1名不足しています（手動操作により「${remainingHelpers[0]}」の1名のみ配置中）。`,
+        ],
+        suggestion: '「手動で割り当てる」ボタンから、もう1名のヘルパーを同じ時間帯に追加してください。',
+        requiredStaff: 2,
+        shortfallCount: 1,
+      });
+    } else {
+      customMap.set(visitId, {
+        visitId: visit.id,
+        clientLabel: visit.clientLabel,
+        reasons: ['手動操作により未割当へ戻しました。'],
+        suggestion: '「手動で割り当てる」ボタンから別のヘルパーや時間帯に配置できます。',
+        requiredStaff: isTwoPerson ? 2 : undefined,
+        shortfallCount: isTwoPerson ? 2 : undefined,
+      });
+    }
   }
 
   return recalculateManualRoutePlan(currentResult, seqMap, helpers, visits, settings, customMap);
@@ -850,6 +1146,33 @@ export function assignUnassignedVisit(
   visits: Visit[],
   settings: TravelSettings
 ): RoutePlanResult {
+  const visit = visits.find((v) => v.id === visitId);
+  const isTwoPerson = visit ? getVisitRequiredStaff(visit) === 2 : false;
+  const seqMap = buildRouteSequences(currentResult, helpers);
+
+  if (isTwoPerson) {
+    // Keep existing partner intact and add targetHelperId at synchronized time
+    const existingSeq = seqMap.get(targetHelperId) ?? [];
+    if (existingSeq.includes(visitId)) {
+      return currentResult;
+    }
+    const clampedIdx = Math.max(0, Math.min(targetIndex, existingSeq.length));
+    const nextSeq = [...existingSeq];
+    nextSeq.splice(clampedIdx, 0, visitId);
+    seqMap.set(targetHelperId, nextSeq);
+
+    const fixedStarts = buildPartnerFixedStarts(currentResult, visitId);
+    return recalculateManualRoutePlan(
+      currentResult,
+      seqMap,
+      helpers,
+      visits,
+      settings,
+      undefined,
+      fixedStarts
+    );
+  }
+
   return moveStopToHelper(currentResult, visitId, targetHelperId, targetIndex, helpers, visits, settings);
 }
 
@@ -860,6 +1183,7 @@ export interface StopPlacementPreview {
   routeWarningCount: number;
   routeTravelMin: number;
   impactedVisitLabels: string[];
+  partnerAlreadyAssigned?: boolean;
 }
 
 /**
@@ -872,22 +1196,89 @@ export function previewStopPlacement(
   targetIndex: number,
   helpers: Helper[],
   visits: Visit[],
-  settings: TravelSettings
+  settings: TravelSettings,
+  sourceHelperId?: string
 ): StopPlacementPreview | null {
   const helperMap = new Map<string, Helper>(helpers.map((h) => [h.id, h]));
   const visitMap = new Map<string, Visit>(visits.map((v) => [v.id, v]));
   const helper = helperMap.get(targetHelperId);
-  if (!helper) return null;
+  const visit = visitMap.get(visitId);
+  if (!helper || !visit) return null;
 
+  const isTwoPerson = getVisitRequiredStaff(visit) === 2;
   const existingRoute = currentResult.routes.find((r) => r.helperId === targetHelperId);
-  const baseSeq = (existingRoute?.stops.map((s) => s.visitId) ?? []).filter((id) => id !== visitId);
+  const rawSeq = existingRoute?.stops.map((s) => s.visitId) ?? [];
+
+  const partnerAlreadyAssigned =
+    isTwoPerson &&
+    targetHelperId !== sourceHelperId &&
+    rawSeq.includes(visitId);
+
+  const baseSeq = rawSeq.filter((id) => id !== visitId);
   const clampedIdx = Math.max(0, Math.min(targetIndex, baseSeq.length));
   const nextSeq = [...baseSeq];
   nextSeq.splice(clampedIdx, 0, visitId);
 
-  const evalRes = evaluateManualSequence(helper, nextSeq, visitMap, helperMap, settings);
+  // Check if another helper holds the partner slot for 2-person care
+  let partnerEntry: { helperId: string; stop: RouteStop } | undefined;
+  if (isTwoPerson) {
+    for (const r of currentResult.routes) {
+      if (sourceHelperId && r.helperId === sourceHelperId) continue;
+      if (r.helperId === targetHelperId) continue;
+      const st = r.stops.find((s) => s.visitId === visitId);
+      if (st) {
+        partnerEntry = { helperId: r.helperId, stop: st };
+        break;
+      }
+    }
+  }
+
+  const fixedStarts = partnerEntry
+    ? new Map<string, number>([[visitId, partnerEntry.stop.serviceStartMin]])
+    : undefined;
+
+  const evalRes = evaluateManualSequence(
+    helper,
+    nextSeq,
+    visitMap,
+    helperMap,
+    settings,
+    fixedStarts
+  );
   const targetStop = evalRes.stops.find((s) => s.visitId === visitId);
   if (!targetStop) return null;
+
+  const warnings: StopWarning[] = targetStop.manualWarnings
+    ? [...targetStop.manualWarnings]
+    : [];
+
+  if (partnerAlreadyAssigned) {
+    pushUniqueWarning(warnings, {
+      kind: 'two-person-shortage',
+      severity: 'error',
+      message: `「${helper.name}」はすでにペアのもう1名として配置済みです（異なる2名が必要です）。`,
+    });
+  } else if (isTwoPerson) {
+    if (!partnerEntry) {
+      pushUniqueWarning(warnings, {
+        kind: 'two-person-shortage',
+        severity: 'error',
+        message: '2人介助：あと1名不足しています（現在 1 / 2名）。',
+      });
+    } else if (
+      targetStop.serviceStartMin !== partnerEntry.stop.serviceStartMin ||
+      targetStop.serviceEndMin !== partnerEntry.stop.serviceEndMin
+    ) {
+      const pName = helperMap.get(partnerEntry.helperId)?.name ?? '相手';
+      pushUniqueWarning(warnings, {
+        kind: 'two-person-time-mismatch',
+        severity: 'error',
+        message: `2人介助の時刻がペア相手「${pName}」（${formatMinToTime(
+          partnerEntry.stop.serviceStartMin
+        )}〜${formatMinToTime(partnerEntry.stop.serviceEndMin)}）とずれています。`,
+      });
+    }
+  }
 
   const impactedVisitLabels = evalRes.stops
     .filter(
@@ -899,11 +1290,15 @@ export function previewStopPlacement(
     .map((s) => visitMap.get(s.visitId)?.clientLabel ?? '訪問先');
 
   return {
-    stop: targetStop,
-    warnings: targetStop.manualWarnings ?? [],
+    stop: {
+      ...targetStop,
+      manualWarnings: warnings.length > 0 ? warnings : undefined,
+    },
+    warnings,
     routeErrorCount: evalRes.errorStopCount,
     routeWarningCount: evalRes.warningStopCount,
     routeTravelMin: evalRes.totalTravelMin,
     impactedVisitLabels,
+    partnerAlreadyAssigned,
   };
 }

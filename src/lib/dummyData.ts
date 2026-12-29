@@ -49,6 +49,8 @@ export function createDummyV3Data(targetDate: string = getTodayDateKey()): {
       baseLocation: { lat: 35.7032, lng: 139.5798 },
       baseLabel: '北口ステーション（架空）',
       color: HELPER_COLORS[0],
+      gender: 'female',
+      skills: ['喀痰吸引', '認知症ケア'],
     },
     {
       id: helperBId,
@@ -61,6 +63,8 @@ export function createDummyV3Data(targetDate: string = getTodayDateKey()): {
       baseLocation: { lat: 35.7005, lng: 139.5755 },
       baseLabel: '南口詰所（架空）',
       color: HELPER_COLORS[1],
+      gender: 'male',
+      skills: ['重度訪問', '認知症ケア'],
     },
   ];
 
@@ -72,6 +76,9 @@ export function createDummyV3Data(targetDate: string = getTodayDateKey()): {
       location: { lat: 35.7062, lng: 139.5825 },
       requiredHelperId: helperAId,
       compatibility: {},
+      preferredGender: 'any',
+      requiredSkills: ['喀痰吸引'],
+      requiredStaff: 1,
     },
     {
       id: 'dummy_client_b',
@@ -80,6 +87,9 @@ export function createDummyV3Data(targetDate: string = getTodayDateKey()): {
       location: { lat: 35.7014, lng: 139.5732 },
       requiredHelperId: null,
       compatibility: { [helperBId]: 'preferred' },
+      preferredGender: 'any',
+      requiredSkills: [],
+      requiredStaff: 1,
     },
     {
       id: 'dummy_client_c',
@@ -88,6 +98,9 @@ export function createDummyV3Data(targetDate: string = getTodayDateKey()): {
       location: { lat: 35.7081, lng: 139.5858 },
       requiredHelperId: null,
       compatibility: { [helperBId]: 'ng' },
+      preferredGender: 'any',
+      requiredSkills: [],
+      requiredStaff: 1,
     },
     {
       id: 'dummy_client_d',
@@ -96,14 +109,20 @@ export function createDummyV3Data(targetDate: string = getTodayDateKey()): {
       location: { lat: 35.6986, lng: 139.5784 },
       requiredHelperId: null,
       compatibility: { [helperAId]: 'avoid' },
+      preferredGender: 'any',
+      requiredSkills: [],
+      requiredStaff: 1,
     },
     {
       id: 'dummy_client_e',
       clientLabel: '利用者E',
-      memo: 'サンプル：午後の訪問予定（鍵ボックス確認）',
+      memo: 'サンプル：午後の2人介助予定（鍵ボックス確認）',
       location: { lat: 35.7045, lng: 139.5709 },
       requiredHelperId: null,
       compatibility: {},
+      preferredGender: 'any',
+      requiredSkills: [],
+      requiredStaff: 2,
     },
   ];
 
@@ -163,6 +182,7 @@ export function createDummyV3Data(targetDate: string = getTodayDateKey()): {
         windowStart: '13:30',
         windowEnd: '15:00',
         durationMin: 60,
+        requiredStaff: 2,
       },
     ],
     routeResult: null,

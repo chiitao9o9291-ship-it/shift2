@@ -48,6 +48,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { MenuModal } from './components/MenuModal';
 import { BaseListModal } from './components/BaseListModal';
 import { BackupModal } from './components/BackupModal';
+import { AbsenceReassignModal } from './components/AbsenceReassignModal';
+import type { AbsenceReassignmentPlan } from './lib/reassignment';
 import { ConfirmDialog, WipeAllDataDialog } from './components/ConfirmDialog';
 import {
   IconClose,
@@ -66,6 +68,11 @@ type ConfirmRequest =
   | { kind: 'load-dummy' }
   | null;
 
+interface UndoSnapshot {
+  routeResult: RoutePlanResult;
+  helperShifts: Record<string, DailyHelperShift>;
+}
+
 interface PinPickContext {
   target: Exclude<PinPickTarget, null>;
   initialLocation: LatLng | null;
@@ -76,6 +83,22 @@ interface ToastState {
   id: number;
   message: string;
   tone: 'default' | 'safe' | 'warn' | 'danger';
+}
+
+function cloneHelperShifts(
+  shifts: Record<string, DailyHelperShift>
+): Record<string, DailyHelperShift> {
+  return Object.fromEntries(
+    Object.entries(shifts).map(([hId, shift]) => [
+      hId,
+      {
+        ...shift,
+        timeSlots: Array.isArray(shift.timeSlots)
+          ? shift.timeSlots.map((s) => ({ ...s }))
+          : [{ start: shift.availableStart, end: shift.availableEnd }],
+      },
+    ])
+  );
 }
 
 export function App() {
@@ -128,10 +151,11 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [copyDayOpen, setCopyDayOpen] = useState(false);
+  const [absenceModalHelperId, setAbsenceModalHelperId] = useState<string | null>(null);
   const [privacyInfoOpen, setPrivacyInfoOpen] = useState(false);
   const [wipeDialogOpen, setWipeDialogOpen] = useState(false);
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest>(null);
-  const [undoStackByDate, setUndoStackByDate] = useState<Record<string, RoutePlanResult[]>>({});
+  const [undoStackByDate, setUndoStackByDate] = useState<Record<string, UndoSnapshot[]>>({});
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(false);
@@ -162,6 +186,19 @@ export function App() {
     () => resolveDayVisits(appState.clients, activeDayPlan),
     [appState.clients, activeDayPlan]
   );
+
+  const allKnownSkills = useMemo(() => {
+    const set = new Set<string>();
+    for (const h of appState.helpers) {
+      if (Array.isArray(h.skills)) h.skills.forEach((s) => s.trim() && set.add(s.trim()));
+    }
+    for (const c of appState.clients) {
+      if (Array.isArray(c.requiredSkills)) {
+        c.requiredSkills.forEach((s) => s.trim() && set.add(s.trim()));
+      }
+    }
+    return Array.from(set);
+  }, [appState.helpers, appState.clients]);
 
   const routeResult = activeDayPlan.routeResult;
 
@@ -619,14 +656,22 @@ export function App() {
     }
   }, [routeResult, executeRouteCalculation]);
 
-  // Manual route fine-tuning with 1-step Undo history (max 20 snapshots per date)
+  // Manual route fine-tuning & absence reassignment with atomic Undo history (route + shifts)
   const applyManualRouteUpdate = useCallback(
-    (nextResult: RoutePlanResult, successToast: string) => {
+    (
+      nextResult: RoutePlanResult,
+      successToast: string,
+      nextHelperShifts?: Record<string, DailyHelperShift>
+    ) => {
       if (!routeResult) return;
       const date = appState.selectedDate;
+      const snapshot: UndoSnapshot = {
+        routeResult,
+        helperShifts: cloneHelperShifts(activeDayPlan.helperShifts),
+      };
       setUndoStackByDate((prev) => ({
         ...prev,
-        [date]: [...(prev[date] ?? []), routeResult].slice(-20),
+        [date]: [...(prev[date] ?? []), snapshot].slice(-20),
       }));
       setAppState((prev) => {
         const day = getOrCreateDayPlan(prev.days, date);
@@ -636,6 +681,7 @@ export function App() {
             ...prev.days,
             [date]: {
               ...day,
+              helperShifts: nextHelperShifts ?? day.helperShifts,
               routeResult: nextResult,
             },
           },
@@ -652,11 +698,16 @@ export function App() {
         showToast(successToast, 'safe');
       }
     },
-    [appState.selectedDate, routeResult, showToast]
+    [activeDayPlan.helperShifts, appState.selectedDate, routeResult, showToast]
   );
 
   const handleManualMoveStop = useCallback(
-    (visitId: string, targetHelperId: string, targetIndex: number) => {
+    (
+      visitId: string,
+      targetHelperId: string,
+      targetIndex: number,
+      sourceHelperId: string
+    ) => {
       if (!routeResult) return;
       const next = moveStopToHelper(
         routeResult,
@@ -665,7 +716,8 @@ export function App() {
         targetIndex,
         dayHelpers,
         dayVisits,
-        appState.settings
+        appState.settings,
+        sourceHelperId
       );
       setSelectedVisitId(visitId);
       applyManualRouteUpdate(next, '変更を反映しました');
@@ -674,10 +726,17 @@ export function App() {
   );
 
   const handleManualUnassignStop = useCallback(
-    (visitId: string) => {
+    (visitId: string, sourceHelperId: string) => {
       if (!routeResult) return;
-      const next = unassignStop(routeResult, visitId, dayHelpers, dayVisits, appState.settings);
-      applyManualRouteUpdate(next, '未割当へ戻しました');
+      const next = unassignStop(
+        routeResult,
+        visitId,
+        dayHelpers,
+        dayVisits,
+        appState.settings,
+        sourceHelperId
+      );
+      applyManualRouteUpdate(next, '未割当・不足一覧へ移しました');
     },
     [appState.settings, applyManualRouteUpdate, dayHelpers, dayVisits, routeResult]
   );
@@ -700,6 +759,52 @@ export function App() {
     [appState.settings, applyManualRouteUpdate, dayHelpers, dayVisits, routeResult]
   );
 
+  const handleApproveAbsenceReassign = useCallback(
+    (plan: AbsenceReassignmentPlan) => {
+      const targetMaster = appState.helpers.find((h) => h.id === plan.absentHelperId);
+      const nextShifts = cloneHelperShifts(activeDayPlan.helperShifts);
+      const existingShift = nextShifts[plan.absentHelperId];
+      if (existingShift) {
+        nextShifts[plan.absentHelperId] = { ...existingShift, working: false };
+      } else if (targetMaster) {
+        const slots =
+          targetMaster.defaultTimeSlots && targetMaster.defaultTimeSlots.length > 0
+            ? targetMaster.defaultTimeSlots.map((s) => ({ ...s }))
+            : [
+                {
+                  start: targetMaster.defaultAvailableStart,
+                  end: targetMaster.defaultAvailableEnd,
+                },
+              ];
+        nextShifts[plan.absentHelperId] = {
+          helperId: targetMaster.id,
+          working: false,
+          availableStart: slots[0].start,
+          availableEnd: slots[slots.length - 1].end,
+          timeSlots: slots,
+        };
+      }
+
+      setAbsenceModalHelperId(null);
+      setActiveTab('results');
+      if (selectedHelperFilter === plan.absentHelperId) {
+        setSelectedHelperFilter(null);
+      }
+
+      const msg =
+        plan.unreassigned.length > 0
+          ? `「${plan.absentHelperName}」を休みに変更し再振り分けしました（代替 ${plan.reassigned.length}件・不足 ${plan.unreassigned.length}件）`
+          : `「${plan.absentHelperName}」を休みに変更し、${plan.reassigned.length}件を再振り分けしました`;
+      applyManualRouteUpdate(plan.nextRouteResult, msg, nextShifts);
+    },
+    [
+      activeDayPlan.helperShifts,
+      appState.helpers,
+      applyManualRouteUpdate,
+      selectedHelperFilter,
+    ]
+  );
+
   const handleUndoManualEdit = useCallback(() => {
     const date = appState.selectedDate;
     const stack = undoStackByDate[date] ?? [];
@@ -717,13 +822,14 @@ export function App() {
           ...prev.days,
           [date]: {
             ...day,
-            routeResult: previous,
+            helperShifts: cloneHelperShifts(previous.helperShifts),
+            routeResult: previous.routeResult,
           },
         },
       };
     });
     setFitTrigger((n) => n + 1);
-    showToast('直前の手動操作を元に戻しました', 'safe');
+    showToast('直前の操作（勤務状態含む）を元に戻しました', 'safe');
   }, [appState.selectedDate, showToast, undoStackByDate]);
 
   // Execute confirmed dialog actions
@@ -1024,11 +1130,14 @@ export function App() {
                 bases={appState.bases}
                 helperMasters={appState.helpers}
                 dayHelpers={dayHelpers}
+                allKnownSkills={allKnownSkills}
+                hasRouteForDate={Boolean(routeResult)}
                 pendingPickedLoc={helperPickedLoc}
                 onConsumePickedLoc={consumeHelperPickedLoc}
                 onSaveHelper={handleSaveHelper}
                 onUpdateDailyShift={handleUpdateDailyShift}
                 onRequestDeleteHelper={handleRequestDeleteHelper}
+                onRequestAbsenceReassign={(helperId) => setAbsenceModalHelperId(helperId)}
                 onOpenBases={() => setBaseListOpen(true)}
                 onStartPinPick={handleStartHelperPinPick}
                 onRequestLoadDummy={() => setConfirmRequest({ kind: 'load-dummy' })}
@@ -1041,6 +1150,7 @@ export function App() {
                 helperMasters={appState.helpers}
                 clients={appState.clients}
                 dayVisits={dayVisits}
+                allKnownSkills={allKnownSkills}
                 editVisitRequest={editVisitRequest}
                 onConsumeEditVisitRequest={consumeEditVisitRequest}
                 pendingPickedLoc={visitPickedLoc}
@@ -1072,6 +1182,7 @@ export function App() {
                 onManualUnassign={handleManualUnassignStop}
                 onManualAssign={handleManualAssignVisit}
                 onUndoManualEdit={handleUndoManualEdit}
+                onRequestAbsenceReassign={(helperId) => setAbsenceModalHelperId(helperId)}
               />
             )}
           </div>
@@ -1106,6 +1217,20 @@ export function App() {
         onRequestWipeAll={() => setWipeDialogOpen(true)}
         onClose={() => setMenuOpen(false)}
       />
+
+      {routeResult && (
+        <AbsenceReassignModal
+          open={absenceModalHelperId !== null}
+          initialHelperId={absenceModalHelperId}
+          selectedDate={appState.selectedDate}
+          helpers={dayHelpers}
+          visits={dayVisits}
+          routeResult={routeResult}
+          settings={appState.settings}
+          onApprove={handleApproveAbsenceReassign}
+          onClose={() => setAbsenceModalHelperId(null)}
+        />
+      )}
 
       <BaseListModal
         open={baseListOpen}

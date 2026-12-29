@@ -1,6 +1,12 @@
 import {
+  GENDER_PREF_LABELS,
   getHelperTimeSlots,
+  getMissingSkills,
   getVisitCompatibility,
+  getVisitPreferredGender,
+  getVisitRequiredSkills,
+  getVisitRequiredStaff,
+  matchesGenderRequirement,
   type Helper,
   type HelperRoute,
   type RoutePlanResult,
@@ -18,7 +24,7 @@ import {
 } from './time';
 
 const MAX_LOCAL_SEARCH_PASSES = 200;
-const TIME_LIMIT_MS = 150;
+const TIME_LIMIT_MS = 250;
 /**
  * ◎ 優先 (preferred) grants a 15-minute travel-time advantage over ○ 普通.
  * △ できれば避ける (avoid) is always minimized first before considering travel time.
@@ -81,13 +87,15 @@ function emptyFail(failReason: string, failVisitId?: string): SequenceEvaluation
 /**
  * Evaluates whether a helper can execute an ordered list of visits while respecting
  * working flag, multiple shift slots (strictly NO visits or travel crossing breaks),
- * travel time from base/previous visit, time windows, required helper, and 4-level compatibility.
+ * travel time from base/previous visit, time windows, required helper, gender, skills,
+ * 4-level compatibility, and optional fixed synchronized start times (for 2-person care).
  */
 export function evaluateHelperSequence(
   helper: Helper,
   visitIds: string[],
   visitMap: Map<string, Visit>,
-  settings: TravelSettings
+  settings: TravelSettings,
+  fixedStartByVisitId?: ReadonlyMap<string, number>
 ): SequenceEvaluation {
   if (helper.working === false) {
     return emptyFail(`「${helper.name}」はこの日お休み（非稼働）です。`);
@@ -123,9 +131,26 @@ export function evaluateHelperSequence(
       return emptyFail(`「${visit.clientLabel}」の地図ピンが未設定です。`, visit.id);
     }
 
-    if (visit.requiredHelperId && visit.requiredHelperId !== helper.id) {
+    const reqStaff = getVisitRequiredStaff(visit);
+    if (reqStaff === 1 && visit.requiredHelperId && visit.requiredHelperId !== helper.id) {
       return emptyFail(
         `「${visit.clientLabel}」は別の必須ヘルパーが指定されています。`,
+        visit.id
+      );
+    }
+
+    if (!matchesGenderRequirement(helper, visit)) {
+      const prefLabel = GENDER_PREF_LABELS[getVisitPreferredGender(visit)];
+      return emptyFail(
+        `「${helper.name}」は希望性別（${prefLabel}）の条件を満たしていません。`,
+        visit.id
+      );
+    }
+
+    const missingSkills = getMissingSkills(helper, visit);
+    if (missingSkills.length > 0) {
+      return emptyFail(
+        `「${helper.name}」は必須資格・スキル（${missingSkills.join('・')}）を満たしていません。`,
         visit.id
       );
     }
@@ -155,6 +180,7 @@ export function evaluateHelperSequence(
       );
     }
 
+    const fixedStart: number | undefined = fixedStartByVisitId?.get(visit.id);
     const lastStop: RouteStop | null = prevStop;
     const lastVisit: Visit | null = prevVisit;
     let placedStop: RouteStop | null = null;
@@ -171,12 +197,19 @@ export function evaluateHelperSequence(
       );
       const departPrevMin: number = lastStop.serviceEndMin;
       const arrivalMin: number = departPrevMin + est.minutes;
-      const serviceStartMin: number = Math.max(arrivalMin, windowStart);
+      const serviceStartMin: number =
+        fixedStart !== undefined ? fixedStart : Math.max(arrivalMin, windowStart);
       const waitMin: number = Math.max(0, serviceStartMin - arrivalMin);
       const serviceEndMin: number = serviceStartMin + durationMin;
 
+      const fixedOk =
+        fixedStart === undefined ||
+        (arrivalMin <= fixedStart && fixedStart >= windowStart && fixedStart >= slot.startMin);
+
       if (
+        fixedOk &&
         arrivalMin <= slot.endMin &&
+        serviceStartMin >= slot.startMin &&
         serviceEndMin <= slot.endMin &&
         serviceEndMin <= windowEnd
       ) {
@@ -230,13 +263,19 @@ export function evaluateHelperSequence(
         }
 
         const earliestArrival: number = slot.startMin + travelMin;
-        const serviceStartMin: number = Math.max(earliestArrival, windowStart);
+        const serviceStartMin: number =
+          fixedStart !== undefined ? fixedStart : Math.max(earliestArrival, windowStart);
         const departPrevMin: number = Math.max(slot.startMin, serviceStartMin - travelMin);
         const arrivalMin: number = departPrevMin + travelMin;
         const waitMin: number = Math.max(0, serviceStartMin - arrivalMin);
         const serviceEndMin: number = serviceStartMin + durationMin;
 
+        const fixedOk =
+          fixedStart === undefined ||
+          (earliestArrival <= fixedStart && fixedStart >= windowStart && fixedStart >= slot.startMin);
+
         if (
+          fixedOk &&
           departPrevMin >= slot.startMin &&
           serviceEndMin <= slot.endMin &&
           serviceEndMin <= windowEnd
@@ -266,6 +305,14 @@ export function evaluateHelperSequence(
     }
 
     if (!placedStop) {
+      if (fixedStart !== undefined) {
+        return emptyFail(
+          `2人介助の同時時刻（${formatMinToTime(fixedStart)}〜${formatMinToTime(
+            fixedStart + durationMin
+          )}）に収まりません。`,
+          visit.id
+        );
+      }
       if (prevStop && prevVisit) {
         return emptyFail(
           `「${prevVisit.clientLabel}」（〜${formatMinToTime(
@@ -348,7 +395,8 @@ function findBestInsertion(
   visitId: string,
   visitMap: Map<string, Visit>,
   settings: TravelSettings,
-  baseEval: SequenceEvaluation
+  baseEval: SequenceEvaluation,
+  fixedStartByVisitId?: ReadonlyMap<string, number>
 ): InsertionResult | null {
   let bestPos = -1;
   let bestEval: SequenceEvaluation | null = null;
@@ -359,7 +407,13 @@ function findBestInsertion(
 
   for (let pos = 0; pos <= currentSeq.length; pos++) {
     const candidate = [...currentSeq.slice(0, pos), visitId, ...currentSeq.slice(pos)];
-    const evalRes = evaluateHelperSequence(helper, candidate, visitMap, settings);
+    const evalRes = evaluateHelperSequence(
+      helper,
+      candidate,
+      visitMap,
+      settings,
+      fixedStartByVisitId
+    );
     if (!evalRes.feasible) continue;
 
     const deltaAvoid = evalRes.avoidCount - baseEval.avoidCount;
@@ -430,6 +484,17 @@ function validateVisitBasic(visit: Visit, helperMap: Map<string, Helper>): strin
       errors.push('必須ヘルパーとして指定された担当者が登録一覧に存在しません。');
     } else if (getVisitCompatibility(visit, visit.requiredHelperId) === 'ng') {
       errors.push(`必須ヘルパー「${req.name}」が同時にNG担当（相性 × NG）にも指定されています。`);
+    } else if (!matchesGenderRequirement(req, visit)) {
+      errors.push(
+        `必須ヘルパー「${req.name}」が希望性別（${GENDER_PREF_LABELS[getVisitPreferredGender(visit)]}）と一致していません。`
+      );
+    } else {
+      const missing = getMissingSkills(req, visit);
+      if (missing.length > 0) {
+        errors.push(
+          `必須ヘルパー「${req.name}」が必須資格・スキル（${missing.join('・')}）を満たしていません。`
+        );
+      }
     }
   }
 
@@ -440,11 +505,16 @@ function getEligibleHelpers(visit: Visit, helpers: Helper[]): Helper[] {
   const vStart = parseTimeToMin(visit.windowStart);
   const vEnd = parseTimeToMin(visit.windowEnd);
   if (vStart === null || vEnd === null) return [];
+  const reqStaff = getVisitRequiredStaff(visit);
 
   return helpers.filter((helper) => {
     if (helper.working === false) return false;
-    if (visit.requiredHelperId && helper.id !== visit.requiredHelperId) return false;
+    if (reqStaff === 1 && visit.requiredHelperId && helper.id !== visit.requiredHelperId) {
+      return false;
+    }
     if (getVisitCompatibility(visit, helper.id) === 'ng') return false;
+    if (!matchesGenderRequirement(helper, visit)) return false;
+    if (getMissingSkills(helper, visit).length > 0) return false;
 
     const slotInfo = getValidatedHelperSlots(helper);
     if (!slotInfo.valid) return false;
@@ -457,7 +527,7 @@ function getEligibleHelpers(visit: Visit, helpers: Helper[]): Helper[] {
   });
 }
 
-function explainHelperConflict(
+export function explainHelperConflict(
   helper: Helper,
   visit: Visit,
   stops: RouteStop[],
@@ -467,13 +537,14 @@ function explainHelperConflict(
 ): string {
   const vStart = parseTimeToMin(visit.windowStart)!;
   const vEnd = parseTimeToMin(visit.windowEnd)!;
+  const reqStaff = getVisitRequiredStaff(visit);
 
   if (helper.working === false) {
     return compact
       ? `${helper.name}：お休み`
       : `「${helper.name}」：この日はお休み（非稼働）に設定されています。`;
   }
-  if (visit.requiredHelperId && helper.id !== visit.requiredHelperId) {
+  if (reqStaff === 1 && visit.requiredHelperId && helper.id !== visit.requiredHelperId) {
     return compact
       ? `${helper.name}：別の必須担当指定`
       : `「${helper.name}」：別の必須ヘルパーが指定されています。`;
@@ -482,6 +553,18 @@ function explainHelperConflict(
     return compact
       ? `${helper.name}：×NG指定`
       : `「${helper.name}」：NG担当（相性 × NG）に指定されています。`;
+  }
+  if (!matchesGenderRequirement(helper, visit)) {
+    const prefLabel = GENDER_PREF_LABELS[getVisitPreferredGender(visit)];
+    return compact
+      ? `${helper.name}：性別不一致（${prefLabel}）`
+      : `「${helper.name}」：希望性別（${prefLabel}）を満たしていません。`;
+  }
+  const missingSkills = getMissingSkills(helper, visit);
+  if (missingSkills.length > 0) {
+    return compact
+      ? `${helper.name}：資格不足（${missingSkills.join('・')}）`
+      : `「${helper.name}」：必須資格・スキル（${missingSkills.join('・')}）が不足しています。`;
   }
 
   const slotInfo = getValidatedHelperSlots(helper);
@@ -565,6 +648,16 @@ function buildSuggestion(visit: Visit, helpers: Helper[], reasons: string[]): st
     return '「訪問先」タブでこの案件を開き、地図上で位置ピンを設定してください。';
   }
   const joined = reasons.join(' ');
+  if (joined.includes('2人介助')) {
+    return '条件を満たす稼働ヘルパーを2名以上確保する、希望時間に幅を持たせる、または必要に応じて手動で調整してください。';
+  }
+  if (joined.includes('希望性別')) {
+    return 'ヘルパーの性別設定を確認するか、希望性別の指定を見直してください。';
+  }
+  if (joined.includes('必須資格・スキル')) {
+    const reqSkills = getVisitRequiredSkills(visit);
+    return `必須資格・スキル（${reqSkills.join('・')}）を持つヘルパーを出勤にするか、スキル設定を見直してください。`;
+  }
   if (joined.includes('逆転') || joined.includes('短いです') || joined.includes('正しくありません')) {
     return '希望時間帯と所要時間を見直してください。';
   }
@@ -586,9 +679,165 @@ function buildSuggestion(visit: Visit, helpers: Helper[], reasons: string[]): st
   return '希望時間帯の幅を広げる、所要時間を調整する、またはヘルパーの追加・制約見直しをご検討ください。';
 }
 
+interface PairPlanResult {
+  hA: Helper;
+  insA: InsertionResult;
+  hB: Helper;
+  insB: InsertionResult;
+  startMin: number;
+}
+
+/**
+ * Finds the best synchronized pair of distinct eligible helpers for a 2-person care visit.
+ * Precomputes each helper's feasible earliest start before testing pair combinations for speed.
+ */
+function findBestPairInsertion(
+  visit: Visit,
+  eligible: Helper[],
+  seqMap: Map<string, string[]>,
+  evalMap: Map<string, SequenceEvaluation>,
+  visitMap: Map<string, Visit>,
+  settings: TravelSettings,
+  fixedStartByVisitId: ReadonlyMap<string, number>,
+  startMs: number
+): { plan: PairPlanResult | null; soloCapableCount: number } {
+  const vStart = parseTimeToMin(visit.windowStart) ?? 0;
+  const vEnd = parseTimeToMin(visit.windowEnd) ?? 0;
+  const durationMin = Math.round(visit.durationMin);
+  const latestStart = vEnd - durationMin;
+
+  const soloBestByHelper = new Map<string, InsertionResult>();
+  const helperSlotStarts: number[] = [];
+
+  for (const h of eligible) {
+    const seq = seqMap.get(h.id) ?? [];
+    const baseEval = evalMap.get(h.id)!;
+    const solo = findBestInsertion(h, seq, visit.id, visitMap, settings, baseEval, fixedStartByVisitId);
+    if (solo) {
+      soloBestByHelper.set(h.id, solo);
+    }
+    const slotInfo = getValidatedHelperSlots(h);
+    if (slotInfo.valid) {
+      for (const s of slotInfo.slots) {
+        if (s.startMin >= vStart && s.startMin <= latestStart) {
+          helperSlotStarts.push(s.startMin);
+        }
+      }
+    }
+  }
+
+  const soloCapableHelpers = eligible.filter((h) => soloBestByHelper.has(h.id));
+  if (soloCapableHelpers.length < 2) {
+    return { plan: null, soloCapableCount: soloCapableHelpers.length };
+  }
+
+  let bestPlan: PairPlanResult | null = null;
+  let bestDeltaAvoid = Infinity;
+  let bestDeltaPref = -Infinity;
+  let bestDeltaTravel = Infinity;
+  let bestDeltaDist = Infinity;
+  let bestWait = Infinity;
+  let bestSeqSum = Infinity;
+
+  const tempFixed = new Map<string, number>(fixedStartByVisitId);
+
+  for (let i = 0; i < soloCapableHelpers.length; i++) {
+    if (Date.now() - startMs > TIME_LIMIT_MS) break;
+    const hA = soloCapableHelpers[i];
+    const seqA = seqMap.get(hA.id) ?? [];
+    const baseA = evalMap.get(hA.id)!;
+    const soloA = soloBestByHelper.get(hA.id)!;
+    const stopA = soloA.eval.stops.find((s) => s.visitId === visit.id);
+    if (!stopA) continue;
+
+    for (let j = i + 1; j < soloCapableHelpers.length; j++) {
+      if (Date.now() - startMs > TIME_LIMIT_MS) break;
+      const hB = soloCapableHelpers[j];
+      if (
+        visit.requiredHelperId &&
+        hA.id !== visit.requiredHelperId &&
+        hB.id !== visit.requiredHelperId
+      ) {
+        continue;
+      }
+
+      const seqB = seqMap.get(hB.id) ?? [];
+      const baseB = evalMap.get(hB.id)!;
+      const soloB = soloBestByHelper.get(hB.id)!;
+      const stopB = soloB.eval.stops.find((s) => s.visitId === visit.id);
+      if (!stopB) continue;
+
+      // Candidate synchronized start times (bounded for mobile speed)
+      const candSet = new Set<number>();
+      const t0 = Math.max(stopA.serviceStartMin, stopB.serviceStartMin);
+      if (t0 >= vStart && t0 <= latestStart) candSet.add(t0);
+      if (stopA.serviceStartMin >= vStart && stopA.serviceStartMin <= latestStart) {
+        candSet.add(stopA.serviceStartMin);
+      }
+      if (stopB.serviceStartMin >= vStart && stopB.serviceStartMin <= latestStart) {
+        candSet.add(stopB.serviceStartMin);
+      }
+      for (const sMin of helperSlotStarts) {
+        if (sMin >= vStart && sMin <= latestStart) candSet.add(sMin);
+      }
+      for (let t = Math.max(vStart, Math.ceil(vStart / 15) * 15); t <= latestStart && candSet.size < 12; t += 15) {
+        candSet.add(t);
+      }
+
+      const candidateStarts = Array.from(candSet).sort((a, b) => a - b);
+
+      for (const startMin of candidateStarts) {
+        tempFixed.set(visit.id, startMin);
+        const insA = findBestInsertion(hA, seqA, visit.id, visitMap, settings, baseA, tempFixed);
+        if (!insA) continue;
+        const insB = findBestInsertion(hB, seqB, visit.id, visitMap, settings, baseB, tempFixed);
+        if (!insB) continue;
+
+        const deltaAvoid = insA.deltaAvoid + insB.deltaAvoid;
+        const deltaPref = insA.deltaPref + insB.deltaPref;
+        const deltaTravel = insA.deltaTravel + insB.deltaTravel;
+        const deltaDist = insA.deltaDist + insB.deltaDist;
+        const totalWait = insA.eval.totalWaitMin + insB.eval.totalWaitMin;
+        const seqSum = seqA.length + seqB.length;
+
+        if (
+          !bestPlan ||
+          isBetterMetric(
+            deltaAvoid,
+            deltaPref,
+            deltaTravel,
+            deltaDist,
+            totalWait,
+            seqSum,
+            bestDeltaAvoid,
+            bestDeltaPref,
+            bestDeltaTravel,
+            bestDeltaDist,
+            bestWait,
+            bestSeqSum
+          )
+        ) {
+          bestPlan = { hA, insA, hB, insB, startMin };
+          bestDeltaAvoid = deltaAvoid;
+          bestDeltaPref = deltaPref;
+          bestDeltaTravel = deltaTravel;
+          bestDeltaDist = deltaDist;
+          bestWait = totalWait;
+          bestSeqSum = seqSum;
+          break; // Earliest valid synchronized start for this pair is already found
+        }
+      }
+    }
+  }
+
+  tempFixed.delete(visit.id);
+  return { plan: bestPlan, soloCapableCount: soloCapableHelpers.length };
+}
+
 /**
  * Generates an optimized daily route plan completely in the browser,
- * respecting multi-slot shifts (mid-day breaks), time windows, required helper, and 4-level compatibility.
+ * respecting multi-slot shifts (mid-day breaks), time windows, required helper,
+ * gender preferences, required skills, synchronized 2-person care, and 4-level compatibility.
  */
 export function computeRoutePlan(
   helpers: Helper[],
@@ -601,6 +850,7 @@ export function computeRoutePlan(
 
   const helperMap = new Map<string, Helper>(helpers.map((h) => [h.id, h]));
   const visitMap = new Map<string, Visit>(visits.map((v) => [v.id, v]));
+  const fixedStartByVisitId = new Map<string, number>();
 
   helpers.forEach((h) => {
     if (h.working === false) return;
@@ -621,6 +871,7 @@ export function computeRoutePlan(
   const eligibleMap = new Map<string, Helper[]>();
 
   for (const visit of visits) {
+    const reqStaff = getVisitRequiredStaff(visit);
     const basicErrors = validateVisitBasic(visit, helperMap);
     if (basicErrors.length > 0) {
       unassignedMap.set(visit.id, {
@@ -628,11 +879,43 @@ export function computeRoutePlan(
         clientLabel: visit.clientLabel,
         reasons: basicErrors,
         suggestion: buildSuggestion(visit, helpers, basicErrors),
+        requiredStaff: reqStaff === 2 ? 2 : undefined,
+        shortfallCount: reqStaff === 2 ? 2 : undefined,
       });
       continue;
     }
+
     const eligible = getEligibleHelpers(visit, helpers);
-    if (eligible.length === 0) {
+
+    if (reqStaff === 2) {
+      const missingReqForPair =
+        Boolean(visit.requiredHelperId) &&
+        !eligible.some((h) => h.id === visit.requiredHelperId);
+
+      if (eligible.length < 2 || missingReqForPair) {
+        const shortfallCount = eligible.length === 1 && !missingReqForPair ? 1 : 2;
+        const header =
+          eligible.length === 1 && !missingReqForPair
+            ? `2人介助：あと1名不足しています（条件を満たす稼働候補は「${eligible[0].name}」の1名のみ）。`
+            : missingReqForPair
+            ? '2人介助：必須ヘルパーが稼働・性別・資格・相性条件を満たしていません。'
+            : '2人介助：条件を満たす稼働ヘルパーを2名確保できませんでした。';
+        const perHelperReasons =
+          helpers.length === 0
+            ? []
+            : helpers.map((h) => explainHelperConflict(h, visit, [], visitMap, safeSettings));
+        const reasons = [header, ...perHelperReasons];
+        unassignedMap.set(visit.id, {
+          visitId: visit.id,
+          clientLabel: visit.clientLabel,
+          reasons,
+          suggestion: buildSuggestion(visit, helpers, reasons),
+          requiredStaff: 2,
+          shortfallCount,
+        });
+        continue;
+      }
+    } else if (eligible.length === 0) {
       const reasons =
         helpers.length === 0
           ? ['ヘルパーが登録されていません。']
@@ -645,11 +928,16 @@ export function computeRoutePlan(
       });
       continue;
     }
+
     eligibleMap.set(visit.id, eligible);
     routableVisits.push(visit);
   }
 
   routableVisits.sort((a, b) => {
+    const aTwo = getVisitRequiredStaff(a) === 2 ? 0 : 1;
+    const bTwo = getVisitRequiredStaff(b) === 2 ? 0 : 1;
+    if (aTwo !== bTwo) return aTwo - bTwo;
+
     const aReq = a.requiredHelperId ? 0 : 1;
     const bReq = b.requiredHelperId ? 0 : 1;
     if (aReq !== bReq) return aReq - bReq;
@@ -697,13 +985,79 @@ export function computeRoutePlan(
 
   for (const visit of routableVisits) {
     const eligible = eligibleMap.get(visit.id) || [];
+
+    if (getVisitRequiredStaff(visit) === 2) {
+      const { plan, soloCapableCount } = findBestPairInsertion(
+        visit,
+        eligible,
+        seqMap,
+        evalMap,
+        visitMap,
+        safeSettings,
+        fixedStartByVisitId,
+        startMs
+      );
+      if (plan) {
+        const seqA = seqMap.get(plan.hA.id)!;
+        const seqB = seqMap.get(plan.hB.id)!;
+        seqMap.set(plan.hA.id, [
+          ...seqA.slice(0, plan.insA.pos),
+          visit.id,
+          ...seqA.slice(plan.insA.pos),
+        ]);
+        evalMap.set(plan.hA.id, plan.insA.eval);
+        seqMap.set(plan.hB.id, [
+          ...seqB.slice(0, plan.insB.pos),
+          visit.id,
+          ...seqB.slice(plan.insB.pos),
+        ]);
+        evalMap.set(plan.hB.id, plan.insB.eval);
+        fixedStartByVisitId.set(visit.id, plan.startMin);
+      } else {
+        const shortfall = soloCapableCount >= 1 ? 1 : 2;
+        const header =
+          shortfall === 1
+            ? '2人介助：あと1名不足しています（同時刻に2名そろって配置できる組み合わせがありません）。'
+            : '2人介助：2名とも確保できませんでした（同時刻に配置できる組み合わせがありません）。';
+        const reasons = [
+          header,
+          ...eligible.map((helper) =>
+            explainHelperConflict(
+              helper,
+              visit,
+              evalMap.get(helper.id)?.stops || [],
+              visitMap,
+              safeSettings
+            )
+          ),
+        ];
+        unassignedMap.set(visit.id, {
+          visitId: visit.id,
+          clientLabel: visit.clientLabel,
+          reasons,
+          suggestion: buildSuggestion(visit, helpers, reasons),
+          requiredStaff: 2,
+          shortfallCount: shortfall,
+        });
+      }
+      continue;
+    }
+
     let bestHelper: Helper | null = null;
     let bestInsert: InsertionResult | null = null;
 
     for (const helper of eligible) {
       const seq = seqMap.get(helper.id)!;
       const baseEval = evalMap.get(helper.id)!;
-      const ins = findBestInsertion(helper, seq, visit.id, visitMap, safeSettings, baseEval);
+      const ins = findBestInsertion(
+        helper,
+        seq,
+        visit.id,
+        visitMap,
+        safeSettings,
+        baseEval,
+        fixedStartByVisitId
+      );
       if (!ins) continue;
 
       const bestSeqLen = bestHelper ? seqMap.get(bestHelper.id)!.length : Infinity;
@@ -758,7 +1112,15 @@ export function computeRoutePlan(
       for (const h of uEligible) {
         const seq = seqMap.get(h.id)!;
         const baseEval = evalMap.get(h.id)!;
-        const direct = findBestInsertion(h, seq, uId, visitMap, safeSettings, baseEval);
+        const direct = findBestInsertion(
+          h,
+          seq,
+          uId,
+          visitMap,
+          safeSettings,
+          baseEval,
+          fixedStartByVisitId
+        );
         if (!direct) continue;
         const bestLen = bestDirectHelper ? seqMap.get(bestDirectHelper.id)!.length : Infinity;
         if (
@@ -814,11 +1176,21 @@ export function computeRoutePlan(
 
         for (let idx = 0; idx < seqA.length; idx++) {
           const blockingId = seqA[idx];
+          const blockingVisit = visitMap.get(blockingId);
+          // Never eject 2-person synchronized visits during single-visit rescue
+          if (!blockingVisit || getVisitRequiredStaff(blockingVisit) === 2) continue;
+
           const bEligible = (eligibleMap.get(blockingId) || []).filter((h) => h.id !== hA.id);
           if (bEligible.length === 0) continue;
 
           const seqAWithoutB = [...seqA.slice(0, idx), ...seqA.slice(idx + 1)];
-          const evalAWithoutB = evaluateHelperSequence(hA, seqAWithoutB, visitMap, safeSettings);
+          const evalAWithoutB = evaluateHelperSequence(
+            hA,
+            seqAWithoutB,
+            visitMap,
+            safeSettings,
+            fixedStartByVisitId
+          );
           if (!evalAWithoutB.feasible) continue;
 
           const insU = findBestInsertion(
@@ -827,14 +1199,23 @@ export function computeRoutePlan(
             uId,
             visitMap,
             safeSettings,
-            evalAWithoutB
+            evalAWithoutB,
+            fixedStartByVisitId
           );
           if (!insU) continue;
 
           for (const hB of bEligible) {
             const seqB = seqMap.get(hB.id)!;
             const baseEvalB = evalMap.get(hB.id)!;
-            const insB = findBestInsertion(hB, seqB, blockingId, visitMap, safeSettings, baseEvalB);
+            const insB = findBestInsertion(
+              hB,
+              seqB,
+              blockingId,
+              visitMap,
+              safeSettings,
+              baseEvalB,
+              fixedStartByVisitId
+            );
             if (!insB) continue;
 
             const deltaAvoid =
@@ -928,7 +1309,13 @@ export function computeRoutePlan(
         for (let j = 0; j <= without.length; j++) {
           if (j === i) continue;
           const cand = [...without.slice(0, j), vId, ...without.slice(j)];
-          const candEval = evaluateHelperSequence(helper, cand, visitMap, safeSettings);
+          const candEval = evaluateHelperSequence(
+            helper,
+            cand,
+            visitMap,
+            safeSettings,
+            fixedStartByVisitId
+          );
           if (
             candEval.feasible &&
             isBetterMetric(
@@ -960,7 +1347,7 @@ export function computeRoutePlan(
     }
     if (improved) continue;
 
-    // 4b. Inter-route relocate
+    // 4b. Inter-route relocate (single-person visits only to preserve 2-person synchronization)
     for (const hFrom of helpers) {
       if (!evalMap.get(hFrom.id)?.feasible) continue;
       if (Date.now() - startMs >= TIME_LIMIT_MS) break;
@@ -969,13 +1356,17 @@ export function computeRoutePlan(
 
       for (let i = 0; i < seqFrom.length; i++) {
         const vId = seqFrom[i];
+        const visitObj = visitMap.get(vId);
+        if (!visitObj || getVisitRequiredStaff(visitObj) === 2) continue;
+
         const vElig = eligibleMap.get(vId) || [];
         const seqFromWithout = [...seqFrom.slice(0, i), ...seqFrom.slice(i + 1)];
         const evalFromWithout = evaluateHelperSequence(
           hFrom,
           seqFromWithout,
           visitMap,
-          safeSettings
+          safeSettings,
+          fixedStartByVisitId
         );
         if (!evalFromWithout.feasible) continue;
 
@@ -983,7 +1374,15 @@ export function computeRoutePlan(
           if (hTo.id === hFrom.id) continue;
           const seqTo = seqMap.get(hTo.id)!;
           const evalTo = evalMap.get(hTo.id)!;
-          const ins = findBestInsertion(hTo, seqTo, vId, visitMap, safeSettings, evalTo);
+          const ins = findBestInsertion(
+            hTo,
+            seqTo,
+            vId,
+            visitMap,
+            safeSettings,
+            evalTo,
+            fixedStartByVisitId
+          );
           if (!ins) continue;
 
           if (
@@ -1017,7 +1416,7 @@ export function computeRoutePlan(
     }
     if (improved) continue;
 
-    // 4c. Inter-route swap (1-1)
+    // 4c. Inter-route swap (1-1, single-person visits only)
     for (let a = 0; a < helpers.length; a++) {
       const hA = helpers[a];
       if (!evalMap.get(hA.id)?.feasible) continue;
@@ -1033,10 +1432,14 @@ export function computeRoutePlan(
 
         for (let i = 0; i < seqA.length; i++) {
           const vA = seqA[i];
+          const vAObj = visitMap.get(vA);
+          if (!vAObj || getVisitRequiredStaff(vAObj) === 2) continue;
           if (!(eligibleMap.get(vA) || []).some((h) => h.id === hB.id)) continue;
 
           for (let j = 0; j < seqB.length; j++) {
             const vB = seqB[j];
+            const vBObj = visitMap.get(vB);
+            if (!vBObj || getVisitRequiredStaff(vBObj) === 2) continue;
             if (!(eligibleMap.get(vB) || []).some((h) => h.id === hA.id)) continue;
 
             const candA = [...seqA];
@@ -1044,9 +1447,21 @@ export function computeRoutePlan(
             const candB = [...seqB];
             candB[j] = vA;
 
-            const resA = evaluateHelperSequence(hA, candA, visitMap, safeSettings);
+            const resA = evaluateHelperSequence(
+              hA,
+              candA,
+              visitMap,
+              safeSettings,
+              fixedStartByVisitId
+            );
             if (!resA.feasible) continue;
-            const resB = evaluateHelperSequence(hB, candB, visitMap, safeSettings);
+            const resB = evaluateHelperSequence(
+              hB,
+              candB,
+              visitMap,
+              safeSettings,
+              fixedStartByVisitId
+            );
             if (!resB.feasible) continue;
 
             if (
@@ -1107,6 +1522,17 @@ export function computeRoutePlan(
     });
   }
 
+  // Map visitId -> assigned helperIds (for 2-person pairing & unique assignedCount)
+  const visitHelpersMap = new Map<string, string[]>();
+  for (const helper of helpers) {
+    const evalRes = evalMap.get(helper.id)!;
+    for (const stop of evalRes.stops) {
+      const list = visitHelpersMap.get(stop.visitId) ?? [];
+      if (!list.includes(helper.id)) list.push(helper.id);
+      visitHelpersMap.set(stop.visitId, list);
+    }
+  }
+
   let avoidAssignedCount = 0;
   let preferredAssignedCount = 0;
 
@@ -1114,9 +1540,22 @@ export function computeRoutePlan(
     const evalRes = evalMap.get(helper.id)!;
     const stops: RouteStop[] = evalRes.stops.map((stop) => {
       if (stop.compatibility === 'preferred') preferredAssignedCount += 1;
+      let nextStop: RouteStop = stop;
+
+      const visit = visitMap.get(stop.visitId);
+      if (visit && getVisitRequiredStaff(visit) === 2) {
+        const partnerIds = (visitHelpersMap.get(stop.visitId) ?? []).filter(
+          (id) => id !== helper.id
+        );
+        nextStop = {
+          ...nextStop,
+          requiredStaff: 2,
+          partnerHelperIds: partnerIds,
+        };
+      }
+
       if (stop.compatibility === 'avoid') {
         avoidAssignedCount += 1;
-        const visit = visitMap.get(stop.visitId);
         let note = '他候補が対応不可のため割り当てました。';
         if (visit) {
           const others = helpers.filter((h) => h.id !== helper.id);
@@ -1136,9 +1575,10 @@ export function computeRoutePlan(
             note = `他候補が対応不可のため割当（${detail.join('／')}）`;
           }
         }
-        return { ...stop, compatibilityNote: note };
+        nextStop = { ...nextStop, compatibilityNote: note };
       }
-      return stop;
+
+      return nextStop;
     });
 
     return {
@@ -1154,7 +1594,14 @@ export function computeRoutePlan(
   const totalTravelMin = routes.reduce((sum, r) => sum + r.totalTravelMin, 0);
   const totalDistanceKm =
     Math.round(routes.reduce((sum, r) => sum + r.totalDistanceKm, 0) * 100) / 100;
-  const assignedCount = routes.reduce((sum, r) => sum + r.stops.length, 0);
+
+  let assignedCount = 0;
+  for (const visit of visits) {
+    const count = (visitHelpersMap.get(visit.id) ?? []).length;
+    if (count >= getVisitRequiredStaff(visit)) {
+      assignedCount += 1;
+    }
+  }
 
   const now = new Date();
   const calculatedAt = `${String(now.getHours()).padStart(2, '0')}:${String(

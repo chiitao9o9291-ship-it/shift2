@@ -19,6 +19,33 @@ export const COMPATIBILITY_META: Record<
   ng: { symbol: '×', label: 'NG', shortLabel: '×NG' },
 };
 
+export type Gender = 'unspecified' | 'female' | 'male';
+
+export type GenderPreference = 'any' | 'female' | 'male';
+
+export type RequiredStaffCount = 1 | 2;
+
+export const GENDER_LABELS: Record<Gender, string> = {
+  unspecified: '指定なし',
+  female: '女性',
+  male: '男性',
+};
+
+export const GENDER_PREF_LABELS: Record<GenderPreference, string> = {
+  any: '指定なし',
+  female: '女性限定',
+  male: '男性限定',
+};
+
+export const PRESET_SKILLS: readonly string[] = [
+  '喀痰吸引',
+  '経管栄養',
+  '重度訪問',
+  '認知症ケア',
+  '入浴介助',
+  '移動・移乗介助',
+] as const;
+
 export interface LatLng {
   lat: number;
   lng: number;
@@ -53,6 +80,16 @@ export interface Helper {
   baseLabel?: string;
   color: string;
   working?: boolean;
+  gender?: Gender;
+  skills?: string[];
+}
+
+export function getHelperGender(helper: Pick<Helper, 'gender'>): Gender {
+  return helper.gender === 'female' || helper.gender === 'male' ? helper.gender : 'unspecified';
+}
+
+export function getHelperSkills(helper: Pick<Helper, 'skills'>): string[] {
+  return Array.isArray(helper.skills) ? helper.skills : [];
 }
 
 export function getHelperTimeSlots(
@@ -79,6 +116,9 @@ export interface Visit {
   requiredHelperId: string | null;
   ngHelperIds: string[];
   compatibility?: Record<string, CompatibilityLevel>;
+  preferredGender?: GenderPreference;
+  requiredSkills?: string[];
+  requiredStaff?: RequiredStaffCount;
 }
 
 export function getVisitCompatibility(
@@ -89,6 +129,43 @@ export function getVisitCompatibility(
     return 'ng';
   }
   return visit.compatibility?.[helperId] ?? 'normal';
+}
+
+export function getVisitRequiredStaff(
+  visit: Pick<Visit, 'requiredStaff'>
+): RequiredStaffCount {
+  return visit.requiredStaff === 2 ? 2 : 1;
+}
+
+export function getVisitPreferredGender(
+  visit: Pick<Visit, 'preferredGender'>
+): GenderPreference {
+  return visit.preferredGender === 'female' || visit.preferredGender === 'male'
+    ? visit.preferredGender
+    : 'any';
+}
+
+export function getVisitRequiredSkills(visit: Pick<Visit, 'requiredSkills'>): string[] {
+  return Array.isArray(visit.requiredSkills) ? visit.requiredSkills : [];
+}
+
+export function matchesGenderRequirement(
+  helper: Pick<Helper, 'gender'>,
+  visit: Pick<Visit, 'preferredGender'>
+): boolean {
+  const pref = getVisitPreferredGender(visit);
+  if (pref === 'any') return true;
+  return getHelperGender(helper) === pref;
+}
+
+export function getMissingSkills(
+  helper: Pick<Helper, 'skills'>,
+  visit: Pick<Visit, 'requiredSkills'>
+): string[] {
+  const required = getVisitRequiredSkills(visit);
+  if (required.length === 0) return [];
+  const owned = new Set(getHelperSkills(helper).map((s) => s.trim()));
+  return required.filter((s) => s.trim() && !owned.has(s.trim()));
 }
 
 /**
@@ -105,6 +182,8 @@ export interface HelperMaster {
   baseLocation: LatLng | null;
   baseLabel?: string;
   color: string;
+  gender?: Gender;
+  skills?: string[];
 }
 
 /**
@@ -117,6 +196,9 @@ export interface ClientMaster {
   location: LatLng | null;
   requiredHelperId: string | null;
   compatibility: Record<string, CompatibilityLevel>;
+  preferredGender?: GenderPreference;
+  requiredSkills?: string[];
+  requiredStaff?: RequiredStaffCount;
 }
 
 /**
@@ -140,6 +222,7 @@ export interface DailyVisit {
   windowEnd: string;   // HH:MM
   durationMin: number;
   dayMemo?: string;
+  requiredStaff?: RequiredStaffCount;
 }
 
 /**
@@ -174,7 +257,11 @@ export type StopWarningKind =
   | 'compatibility-avoid'
   | 'required-helper-mismatch'
   | 'helper-off'
-  | 'missing-pin';
+  | 'missing-pin'
+  | 'gender-mismatch'
+  | 'missing-skill'
+  | 'two-person-shortage'
+  | 'two-person-time-mismatch';
 
 export interface StopWarning {
   kind: StopWarningKind;
@@ -202,6 +289,8 @@ export interface RouteStop {
   breakStartMin?: number;
   breakEndMin?: number;
   manualWarnings?: StopWarning[];
+  requiredStaff?: RequiredStaffCount;
+  partnerHelperIds?: string[];
 }
 
 export interface HelperRoute {
@@ -218,6 +307,8 @@ export interface UnassignedVisit {
   clientLabel: string;
   reasons: string[];
   suggestion: string;
+  shortfallCount?: number;
+  requiredStaff?: RequiredStaffCount;
 }
 
 export interface RoutePlanResult {

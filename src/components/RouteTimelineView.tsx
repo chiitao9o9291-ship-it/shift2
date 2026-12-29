@@ -144,6 +144,8 @@ export function RouteTimelineView({
     return gaps;
   };
 
+  const helperMap = useMemo(() => new Map(helpers.map((h) => [h.id, h])), [helpers]);
+
   return (
     <div className="timeline-card" aria-label="時間軸タイムライン表示">
       <div className="timeline-top-meta">
@@ -304,6 +306,15 @@ export function RouteTimelineView({
                     const hasError = warnings.some((w) => w.severity === 'error');
                     const hasWarn = !hasError && (warnings.length > 0 || stop.compatibility === 'avoid');
                     const isSelected = selectedVisitId === visit.id;
+                    const isTwoPerson = stop.requiredStaff === 2 || visit.requiredStaff === 2;
+                    const partnerNames = (stop.partnerHelperIds ?? [])
+                      .map((id) => helperMap.get(id)?.name)
+                      .filter((n): n is string => Boolean(n));
+                    const pairNote = isTwoPerson
+                      ? partnerNames.length > 0
+                        ? `2人介助（ペア：${partnerNames.join('・')}）`
+                        : '2人介助（あと1名不足）'
+                      : '';
 
                     return (
                       <button
@@ -331,16 +342,24 @@ export function RouteTimelineView({
                             ? 'var(--warn-fg)'
                             : '#ffffff',
                         }}
+                        title={
+                          `${visit.clientLabel} ${formatMinToTime(stop.serviceStartMin)}〜${formatMinToTime(
+                            stop.serviceEndMin
+                          )}${pairNote ? ` / ${pairNote}` : ''}`
+                        }
                         onClick={() => onOpenAdjustStop(helper.id, visit.id, stopIndex)}
                         aria-label={`${helper.name} ${stop.order}件目 ${visit.clientLabel} ${formatMinToTime(
                           stop.serviceStartMin
-                        )}から${formatMinToTime(stop.serviceEndMin)} ${
+                        )}から${formatMinToTime(stop.serviceEndMin)} ${pairNote} ${
                           hasError ? '警告あり' : hasWarn ? '注意あり' : ''
                         } タップして調整`}
                       >
                         <div className="tl-block-top">
                           <span className="tl-block-order tabular">{stop.order}</span>
                           <span className="tl-block-name">{visit.clientLabel}</span>
+                          {isTwoPerson && (
+                            <span className="tl-block-two-pill">2人</span>
+                          )}
                           {hasError ? (
                             <span className="tl-block-icon" aria-hidden="true">
                               <IconAlert size={11} />
@@ -353,6 +372,7 @@ export function RouteTimelineView({
                         </div>
                         <div className="tl-block-time tabular">
                           {formatMinToTime(stop.serviceStartMin)}〜{formatMinToTime(stop.serviceEndMin)}
+                          {isTwoPerson && partnerNames.length > 0 ? ` ・${partnerNames[0]}` : ''}
                         </div>
                       </button>
                     );

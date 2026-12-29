@@ -14,6 +14,7 @@ export interface HelperWorkload {
   working: boolean;
   shiftTotalMin: number;
   visitCount: number;
+  twoPersonCount?: number;
   careMin: number;
   travelMin: number;
   waitMin: number;
@@ -65,6 +66,7 @@ export function computeWorkloadSummary(
     const working = helper.working !== false;
     const shiftTotalMin = getHelperShiftTotalMin(helper);
     const visitCount = route?.stops.length ?? 0;
+    const twoPersonCount = route?.stops.filter((s) => s.requiredStaff === 2).length ?? 0;
     const careMin = route?.totalCareMin ?? 0;
     const travelMin = route?.totalTravelMin ?? 0;
     const waitMin = route?.totalWaitMin ?? 0;
@@ -93,6 +95,7 @@ export function computeWorkloadSummary(
       working,
       shiftTotalMin,
       visitCount,
+      twoPersonCount,
       careMin,
       travelMin,
       waitMin,

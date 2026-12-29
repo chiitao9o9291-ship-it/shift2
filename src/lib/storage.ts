@@ -8,8 +8,11 @@ import {
   type DailyHelperShift,
   type DailyPlan,
   type DailyVisit,
+  type Gender,
+  type GenderPreference,
   type HelperMaster,
   type LatLng,
+  type RequiredStaffCount,
   type RoutePlanResult,
   type RouteStop,
   type StopWarning,
@@ -18,6 +21,7 @@ import {
   type TimeSlot,
   type TravelMode,
   type TravelSettings,
+  type UnassignedVisit,
 } from '../types/domain';
 import { sanitizeSettings } from './distance';
 import { getTodayDateKey, parseDateKey } from './date';
@@ -121,6 +125,32 @@ function sanitizeCompatibilityMap(
   return result;
 }
 
+function sanitizeGender(val: unknown): Gender {
+  return val === 'female' || val === 'male' ? val : 'unspecified';
+}
+
+function sanitizeGenderPreference(val: unknown): GenderPreference {
+  return val === 'female' || val === 'male' ? val : 'any';
+}
+
+function sanitizeRequiredStaff(val: unknown): RequiredStaffCount {
+  return val === 2 ? 2 : 1;
+}
+
+function sanitizeSkills(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim().slice(0, 30);
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    cleaned.push(trimmed);
+  }
+  return cleaned;
+}
+
 function sanitizeHelperMaster(
   raw: unknown,
   idx: number,
@@ -168,6 +198,8 @@ function sanitizeHelperMaster(
       typeof obj.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj.color)
         ? obj.color
         : HELPER_COLORS[idx % HELPER_COLORS.length],
+    gender: sanitizeGender(obj.gender),
+    skills: sanitizeSkills(obj.skills),
   };
 }
 
@@ -197,6 +229,9 @@ function sanitizeClientMaster(
     location: isValidLatLng(obj.location) ? obj.location : null,
     requiredHelperId,
     compatibility,
+    preferredGender: sanitizeGenderPreference(obj.preferredGender),
+    requiredSkills: sanitizeSkills(obj.requiredSkills),
+    requiredStaff: sanitizeRequiredStaff(obj.requiredStaff),
   };
 }
 
@@ -211,6 +246,10 @@ const VALID_STOP_WARNING_KINDS = new Set<StopWarningKind>([
   'required-helper-mismatch',
   'helper-off',
   'missing-pin',
+  'gender-mismatch',
+  'missing-skill',
+  'two-person-shortage',
+  'two-person-time-mismatch',
 ]);
 
 function isStopWarningSeverity(val: unknown): val is StopWarningSeverity {
@@ -261,6 +300,23 @@ function sanitizeRouteResult(raw: unknown): RoutePlanResult | null {
       } else {
         delete stopCopy.manualWarnings;
       }
+      if (s.requiredStaff === 2) {
+        stopCopy.requiredStaff = 2;
+      } else {
+        delete stopCopy.requiredStaff;
+      }
+      if (Array.isArray(s.partnerHelperIds)) {
+        const cleanedPartners = s.partnerHelperIds.filter(
+          (id): id is string => typeof id === 'string' && id.trim().length > 0
+        );
+        if (cleanedPartners.length > 0) {
+          stopCopy.partnerHelperIds = cleanedPartners;
+        } else {
+          delete stopCopy.partnerHelperIds;
+        }
+      } else {
+        delete stopCopy.partnerHelperIds;
+      }
       stops.push(stopCopy);
     }
     routes.push({
@@ -273,10 +329,30 @@ function sanitizeRouteResult(raw: unknown): RoutePlanResult | null {
     });
   }
 
+  const unassigned: UnassignedVisit[] = [];
+  for (const rawU of obj.unassigned) {
+    if (!rawU || typeof rawU !== 'object') continue;
+    const u = rawU as Record<string, unknown>;
+    if (typeof u.visitId !== 'string') continue;
+    unassigned.push({
+      visitId: u.visitId,
+      clientLabel: typeof u.clientLabel === 'string' ? u.clientLabel : '利用者',
+      reasons: Array.isArray(u.reasons)
+        ? u.reasons.filter((item): item is string => typeof item === 'string')
+        : [],
+      suggestion: typeof u.suggestion === 'string' ? u.suggestion : '',
+      shortfallCount:
+        typeof u.shortfallCount === 'number' && Number.isFinite(u.shortfallCount)
+          ? Math.max(0, Math.round(u.shortfallCount))
+          : undefined,
+      requiredStaff: u.requiredStaff === 2 ? 2 : undefined,
+    });
+  }
+
   return {
     calculatedAt: typeof obj.calculatedAt === 'string' ? obj.calculatedAt : '',
     routes,
-    unassigned: obj.unassigned as RoutePlanResult['unassigned'],
+    unassigned,
     warnings: Array.isArray(obj.warnings)
       ? obj.warnings.filter((w): w is string => typeof w === 'string')
       : [],
@@ -343,6 +419,7 @@ function sanitizeDayPlan(
         windowEnd: typeof v.windowEnd === 'string' ? v.windowEnd : '10:00',
         durationMin: Number.isFinite(durationNum) && durationNum >= 1 ? Math.round(durationNum) : 60,
         dayMemo: typeof v.dayMemo === 'string' && v.dayMemo.trim() ? v.dayMemo.trim() : undefined,
+        requiredStaff: v.requiredStaff === 2 ? 2 : v.requiredStaff === 1 ? 1 : undefined,
       });
     }
   }
@@ -507,6 +584,9 @@ export function parseAndMigrateRawState(
             location: isValidLatLng(obj.location) ? obj.location : null,
             requiredHelperId,
             compatibility: compat,
+            preferredGender: 'any',
+            requiredSkills: [],
+            requiredStaff: 1,
           };
           clients.push(client);
           clientByLabel.set(label, client);
