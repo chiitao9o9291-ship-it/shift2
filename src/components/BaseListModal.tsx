@@ -12,6 +12,7 @@ import {
 
 interface BaseListModalProps {
   open: boolean;
+  isPinPicking?: boolean;
   bases: BaseLocationMaster[];
   helpers: HelperMaster[];
   pendingPickedLoc: { token: number; location: LatLng } | null;
@@ -24,6 +25,7 @@ interface BaseListModalProps {
 
 export function BaseListModal({
   open,
+  isPinPicking = false,
   bases,
   helpers,
   pendingPickedLoc,
@@ -47,13 +49,13 @@ export function BaseListModal({
   }, [pendingPickedLoc, formOpen, onConsumePickedLoc]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isPinPicking) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, isPinPicking, onClose]);
 
   if (!open) return null;
 
@@ -98,6 +100,7 @@ export function BaseListModal({
   return (
     <div
       className="modal-backdrop"
+      style={{ display: isPinPicking ? 'none' : undefined }}
       role="dialog"
       aria-modal="true"
       aria-labelledby="base-list-title"
@@ -105,7 +108,7 @@ export function BaseListModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-panel">
+      <div className="modal-panel ios-sheet-grouped">
         <div className="modal-head">
           <h2 id="base-list-title" className="modal-title">
             <IconHome size={18} />

@@ -2,62 +2,48 @@ import type { DailyPlan } from '../types/domain';
 import {
   addDays,
   formatJapaneseDate,
-  formatWeekRangeLabel,
   getWeekDays,
   getWeekStartMonday,
 } from '../lib/date';
+import { IconChevronLeft, IconChevronRight } from './Icons';
 
 interface WeekBarProps {
   selectedDate: string;
   todayDate: string;
   days: Record<string, DailyPlan>;
+  expanded: boolean;
   onSelectDate: (dateKey: string) => void;
 }
 
-export function WeekBar({ selectedDate, todayDate, days, onSelectDate }: WeekBarProps) {
+export function WeekBar({
+  selectedDate,
+  todayDate,
+  days,
+  expanded,
+  onSelectDate,
+}: WeekBarProps) {
+  if (!expanded) return null;
+
   const weekStart = getWeekStartMonday(selectedDate);
   const weekDays = getWeekDays(weekStart);
-  const rangeLabel = formatWeekRangeLabel(weekStart);
-  const isTodaySelected = selectedDate === todayDate;
 
   return (
-    <section className="week-bar" aria-label="カレンダー週と日付の選択">
+    <section
+      id="week-calendar-strip"
+      className="week-bar"
+      aria-label="カレンダー週と日付の選択"
+    >
       <div className="week-bar-inner">
-        <div className="week-nav-row">
-          <button
-            id="week-prev"
-            type="button"
-            className="btn btn-secondary btn-sm week-nav-btn"
-            onClick={() => onSelectDate(addDays(selectedDate, -7))}
-            aria-label="前の週へ"
-          >
-            ‹ 前週
-          </button>
-
-          <div className="week-range-group">
-            <span className="week-range-label tabular">{rangeLabel}</span>
-            {!isTodaySelected && (
-              <button
-                id="week-today"
-                type="button"
-                className="btn btn-soft btn-sm week-today-btn"
-                onClick={() => onSelectDate(todayDate)}
-              >
-                今日
-              </button>
-            )}
-          </div>
-
-          <button
-            id="week-next"
-            type="button"
-            className="btn btn-secondary btn-sm week-nav-btn"
-            onClick={() => onSelectDate(addDays(selectedDate, 7))}
-            aria-label="次の週へ"
-          >
-            次週 ›
-          </button>
-        </div>
+        <button
+          id="week-prev"
+          type="button"
+          className="week-arrow-btn"
+          onClick={() => onSelectDate(addDays(selectedDate, -7))}
+          aria-label="前の週へ"
+          title="前の週へ"
+        >
+          <IconChevronLeft size={16} />
+        </button>
 
         <div className="week-days-grid" role="group" aria-label="日付ボタン（月〜日）">
           {weekDays.map((day) => {
@@ -102,6 +88,17 @@ export function WeekBar({ selectedDate, todayDate, days, onSelectDate }: WeekBar
             );
           })}
         </div>
+
+        <button
+          id="week-next"
+          type="button"
+          className="week-arrow-btn"
+          onClick={() => onSelectDate(addDays(selectedDate, 7))}
+          aria-label="次の週へ"
+          title="次の週へ"
+        >
+          <IconChevronRight size={16} />
+        </button>
       </div>
     </section>
   );

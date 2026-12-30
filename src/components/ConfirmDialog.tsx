@@ -40,7 +40,7 @@ export function ConfirmDialog({
 
   return (
     <div
-      className="modal-backdrop"
+      className="modal-backdrop modal-backdrop-alert"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
@@ -127,7 +127,7 @@ export function WipeAllDataDialog({
 
   return (
     <div
-      className="modal-backdrop"
+      className="modal-backdrop modal-backdrop-alert"
       role="dialog"
       aria-modal="true"
       aria-labelledby="wipe-dialog-title"

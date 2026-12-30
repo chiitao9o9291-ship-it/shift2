@@ -135,6 +135,10 @@ export function App() {
   });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('helpers');
+  const [weekExpanded, setWeekExpanded] = useState(true);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
+  );
   const [selectedVisitId, setSelectedVisitId] = useState<string | null>(null);
   const [selectedHelperFilter, setSelectedHelperFilter] = useState<string | null>(null);
   const [fitTrigger, setFitTrigger] = useState(0);
@@ -160,10 +164,12 @@ export function App() {
   const toastTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(false);
 
-  // Switch out of mobile-only 'map' tab if viewport widens to desktop 2-column mode
+  // Watch desktop 2-column breakpoint and leave mobile-only 'map' tab when widening
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)');
+    setIsDesktop(mq.matches);
     const onResize = (e: MediaQueryListEvent) => {
+      setIsDesktop(e.matches);
       if (e.matches) {
         setActiveTab((prev) => (prev === 'map' ? 'helpers' : prev));
       }
@@ -987,12 +993,140 @@ export function App() {
 
   const missingPinsCount = dayVisits.filter((v) => !v.location).length;
   const unassignedCount = routeResult?.unassigned.length ?? 0;
+  const workingHelpersCount = dayHelpers.filter((h) => h.working !== false).length;
   const showMobileMap = activeTab === 'map' || pinPickCtx !== null;
+  const showFloatingCta =
+    isDesktop ||
+    activeTab === 'helpers' ||
+    activeTab === 'visits' ||
+    (activeTab === 'results' && !routeResult);
+
+  const resultBadgeLabel = routeResult
+    ? (routeResult.errorStopCount ?? 0) > 0
+      ? `!${routeResult.errorStopCount}`
+      : unassignedCount > 0
+      ? `${unassignedCount}`
+      : (routeResult.avoidAssignedCount ?? 0) > 0
+      ? `△`
+      : null
+    : null;
+  const resultBadgeWarn = Boolean(
+    routeResult &&
+      ((routeResult.errorStopCount ?? 0) > 0 ||
+        unassignedCount > 0 ||
+        (routeResult.avoidAssignedCount ?? 0) > 0)
+  );
+
+  const tabItems = (includeMap: boolean) => (
+    <>
+      <button
+        id="tab-helpers"
+        type="button"
+        role="tab"
+        aria-selected={activeTab === 'helpers'}
+        className={`tab-btn${activeTab === 'helpers' ? ' active' : ''}`}
+        onClick={() => setActiveTab('helpers')}
+      >
+        <span className="tab-icon-wrap">
+          <IconUsers size={20} />
+          {!includeMap ? null : (
+            <span className="tab-badge tabular">{workingHelpersCount}</span>
+          )}
+        </span>
+        <span className="tab-label">ヘルパー</span>
+        {!includeMap && <span className="tab-count tabular">{workingHelpersCount}</span>}
+      </button>
+
+      <button
+        id="tab-visits"
+        type="button"
+        role="tab"
+        aria-selected={activeTab === 'visits'}
+        className={`tab-btn${activeTab === 'visits' ? ' active' : ''}`}
+        onClick={() => setActiveTab('visits')}
+      >
+        <span className="tab-icon-wrap">
+          <IconPin size={20} />
+          {includeMap && dayVisits.length > 0 && (
+            <span
+              className={`tab-badge tabular${missingPinsCount > 0 ? ' tab-badge-warn' : ''}`}
+            >
+              {dayVisits.length}
+            </span>
+          )}
+        </span>
+        <span className="tab-label">訪問先</span>
+        {!includeMap && (
+          <span
+            className={`tab-count tabular${missingPinsCount > 0 ? ' tab-count-warn' : ''}`}
+            title={missingPinsCount > 0 ? `位置未設定 ${missingPinsCount}件` : undefined}
+          >
+            {dayVisits.length}
+          </span>
+        )}
+      </button>
+
+      <button
+        id="tab-results"
+        type="button"
+        role="tab"
+        aria-selected={activeTab === 'results'}
+        className={`tab-btn${activeTab === 'results' ? ' active' : ''}`}
+        onClick={() => setActiveTab('results')}
+      >
+        <span className="tab-icon-wrap">
+          <IconRoute size={20} />
+          {includeMap && resultBadgeLabel && (
+            <span
+              className={`tab-badge tabular${resultBadgeWarn ? ' tab-badge-warn' : ''}`}
+            >
+              {resultBadgeLabel}
+            </span>
+          )}
+        </span>
+        <span className="tab-label">ルート</span>
+        {!includeMap && routeResult && (
+          <span className={`tab-count tabular${resultBadgeWarn ? ' tab-count-warn' : ''}`}>
+            {(routeResult.errorStopCount ?? 0) > 0
+              ? `⚠${routeResult.errorStopCount}`
+              : unassignedCount > 0
+              ? `未${unassignedCount}`
+              : (routeResult.avoidAssignedCount ?? 0) > 0
+              ? `△${routeResult.avoidAssignedCount}`
+              : 'OK'}
+          </span>
+        )}
+      </button>
+
+      {includeMap && (
+        <button
+          id="tab-map"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'map'}
+          className={`tab-btn${activeTab === 'map' ? ' active' : ''}`}
+          onClick={() => {
+            setActiveTab('map');
+            setFitTrigger((n) => n + 1);
+          }}
+        >
+          <span className="tab-icon-wrap">
+            <IconMap size={20} />
+          </span>
+          <span className="tab-label">地図</span>
+        </button>
+      )}
+    </>
+  );
 
   return (
     <div className="app-shell">
       <Header
-        onOpenPrivacyInfo={() => setPrivacyInfoOpen(true)}
+        selectedDate={appState.selectedDate}
+        todayDate={todayDate}
+        weekExpanded={weekExpanded}
+        onToggleWeekExpanded={() => setWeekExpanded((prev) => !prev)}
+        onSelectDate={handleSelectDate}
         onOpenMenu={() => setMenuOpen(true)}
       />
 
@@ -1000,6 +1134,7 @@ export function App() {
         selectedDate={appState.selectedDate}
         todayDate={todayDate}
         days={appState.days}
+        expanded={weekExpanded}
         onSelectDate={handleSelectDate}
       />
 
@@ -1042,86 +1177,11 @@ export function App() {
         </div>
 
         <section className="panel-region" aria-label="入力とルート結果">
-          <div className="tab-bar" role="tablist" aria-label="画面切り替え">
-            <button
-              id="tab-helpers"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'helpers'}
-              className={`tab-btn${activeTab === 'helpers' ? ' active' : ''}`}
-              onClick={() => setActiveTab('helpers')}
-            >
-              <IconUsers size={15} />
-              <span>ヘルパー</span>
-              <span className="tab-count tabular">
-                {dayHelpers.filter((h) => h.working !== false).length}
-              </span>
-            </button>
-
-            <button
-              id="tab-visits"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'visits'}
-              className={`tab-btn${activeTab === 'visits' ? ' active' : ''}`}
-              onClick={() => setActiveTab('visits')}
-            >
-              <IconPin size={15} />
-              <span>訪問先</span>
-              <span
-                className={`tab-count tabular${missingPinsCount > 0 ? ' tab-count-warn' : ''}`}
-                title={missingPinsCount > 0 ? `位置未設定 ${missingPinsCount}件` : undefined}
-              >
-                {dayVisits.length}
-              </span>
-            </button>
-
-            <button
-              id="tab-results"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'results'}
-              className={`tab-btn${activeTab === 'results' ? ' active' : ''}`}
-              onClick={() => setActiveTab('results')}
-            >
-              <IconRoute size={15} />
-              <span>ルート</span>
-              {routeResult && (
-                <span
-                  className={`tab-count tabular${
-                    (routeResult.errorStopCount ?? 0) > 0 ||
-                    unassignedCount > 0 ||
-                    (routeResult.avoidAssignedCount ?? 0) > 0
-                      ? ' tab-count-warn'
-                      : ''
-                  }`}
-                >
-                  {(routeResult.errorStopCount ?? 0) > 0
-                    ? `⚠${routeResult.errorStopCount}`
-                    : unassignedCount > 0
-                    ? `未${unassignedCount}`
-                    : (routeResult.avoidAssignedCount ?? 0) > 0
-                    ? `△${routeResult.avoidAssignedCount}`
-                    : 'OK'}
-                </span>
-              )}
-            </button>
-
-            <button
-              id="tab-map"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'map'}
-              className={`tab-btn tab-btn-mobile-only${activeTab === 'map' ? ' active' : ''}`}
-              onClick={() => {
-                setActiveTab('map');
-                setFitTrigger((n) => n + 1);
-              }}
-            >
-              <IconMap size={15} />
-              <span>地図</span>
-            </button>
-          </div>
+          {isDesktop && (
+            <div className="tab-bar desktop-tab-bar" role="tablist" aria-label="画面切り替え">
+              {tabItems(false)}
+            </div>
+          )}
 
           <div className={`panel-scroll${activeTab === 'map' ? ' panel-scroll-map-hidden' : ''}`}>
             {activeTab === 'helpers' && (
@@ -1132,6 +1192,7 @@ export function App() {
                 dayHelpers={dayHelpers}
                 allKnownSkills={allKnownSkills}
                 hasRouteForDate={Boolean(routeResult)}
+                isPinPicking={pinPickCtx !== null}
                 pendingPickedLoc={helperPickedLoc}
                 onConsumePickedLoc={consumeHelperPickedLoc}
                 onSaveHelper={handleSaveHelper}
@@ -1151,6 +1212,7 @@ export function App() {
                 clients={appState.clients}
                 dayVisits={dayVisits}
                 allKnownSkills={allKnownSkills}
+                isPinPicking={pinPickCtx !== null}
                 editVisitRequest={editVisitRequest}
                 onConsumeEditVisitRequest={consumeEditVisitRequest}
                 pendingPickedLoc={visitPickedLoc}
@@ -1178,6 +1240,7 @@ export function App() {
                 onSelectVisit={handleSelectVisit}
                 onEditVisit={handleEditVisitFromResult}
                 onRequestLoadDummy={() => setConfirmRequest({ kind: 'load-dummy' })}
+                onRequestRegenerateRoute={handleClickGenerateRoute}
                 onManualMove={handleManualMoveStop}
                 onManualUnassign={handleManualUnassignStop}
                 onManualAssign={handleManualAssignVisit}
@@ -1185,25 +1248,43 @@ export function App() {
                 onRequestAbsenceReassign={(helperId) => setAbsenceModalHelperId(helperId)}
               />
             )}
-          </div>
 
-          <div className="panel-cta-bar">
             <button
-              id="btn-generate-route"
+              id="privacy-status-btn"
               type="button"
-              className="btn btn-primary btn-block"
-              onClick={handleClickGenerateRoute}
+              className="ios-privacy-footer"
+              onClick={() => setPrivacyInfoOpen(true)}
             >
-              <IconRoute size={17} />
-              <span>
-                {routeResult
-                  ? `${formatJapaneseDate(appState.selectedDate)} のルートを再作成`
-                  : `${formatJapaneseDate(appState.selectedDate)} のルートを作成`}
-              </span>
+              <IconLock size={12} />
+              <span>入力データは端末内のみ保存・外部送信なし（詳細）</span>
             </button>
           </div>
+
+          {showFloatingCta && (
+            <div className="panel-cta-bar">
+              <button
+                id="btn-generate-route"
+                type="button"
+                className="btn btn-primary btn-block ios-cta-pill"
+                onClick={handleClickGenerateRoute}
+              >
+                <IconRoute size={17} />
+                <span>
+                  {routeResult
+                    ? `${formatJapaneseDate(appState.selectedDate)} のルートを再作成`
+                    : `${formatJapaneseDate(appState.selectedDate)} のルートを作成`}
+                </span>
+              </button>
+            </div>
+          )}
         </section>
       </main>
+
+      {!isDesktop && pinPickCtx === null && (
+        <nav className="bottom-tab-bar" role="tablist" aria-label="メインナビゲーション">
+          {tabItems(true)}
+        </nav>
+      )}
 
       {/* Modals */}
       <MenuModal
@@ -1234,6 +1315,7 @@ export function App() {
 
       <BaseListModal
         open={baseListOpen}
+        isPinPicking={pinPickCtx !== null}
         bases={appState.bases}
         helpers={appState.helpers}
         pendingPickedLoc={basePickedLoc}
@@ -1434,20 +1516,20 @@ export function App() {
                   拠点リスト・ヘルパー情報・利用者記号・メモ・相性設定・地図ピン座標・複数枠シフト・計算結果はすべてお使いのブラウザ内のみに保存されます。
                 </li>
                 <li>
-                  <strong>外部送信なし：</strong>
-                  サーバーや外部AIへのデータ送信、住所の自動検索通信、アクセス解析は一切行いません（セキュリティ設定により通信自体を遮断しています）。
+                  <strong>駅名・町名検索の安全設計：</strong>
+                  地図の検索欄で駅名や町名を入力した場合のみ、無料のOpenStreetMap検索（Nominatim）へその検索語だけを送信します。番地・号・マンション名・部屋番号・電話番号・郵便番号などは送信前に自動ブロックされ、外部通信を一切行いません。
                 </li>
                 <li>
-                  <strong>背景地図の取得のみ：</strong>
-                  OpenStreetMapから背景の地図画像のみを読み込みます。入力した利用者記号・メモ・座標などの個人情報は一切送信されません（地図提供元の規約に従い、通信元のドメイン情報のみ標準設定で通知します）。
+                  <strong>現在地ボタンの安全設計：</strong>
+                  「現在地へ移動」で取得した座標は地図を移動させる目的のみに使い、外部送信や端末内（localStorage）への保存は一切行いません。
                 </li>
                 <li>
-                  <strong>データ消失防止のヒント：</strong>
-                  プライベートモードではデータが消えやすいため、通常のブラウザまたは「ホーム画面に追加」でご利用いただき、メニューの「バックアップ・復元（暗号化）」で定期保存することをおすすめします。
+                  <strong>背景地図の取得：</strong>
+                  OpenStreetMap（標準地図）および国土地理院（淡色地図・航空写真）から背景の地図画像のみを読み込みます。入力した利用者記号・メモ・座標などの個人情報は一切含まれません。
                 </li>
                 <li>
-                  <strong>共用端末対策：</strong>
-                  作業終了時はメニュー内の「全データ消去」から2段階確認で保存データを完全に消去できます。
+                  <strong>データ消失防止・共用端末対策：</strong>
+                  プライベートモードではデータが消えやすいため、通常のブラウザまたは「ホーム画面に追加」でご利用いただき、メニューの「バックアップ・復元（暗号化）」で定期保存をおすすめします。作業終了時はメニューの「全データ完全消去」から2段階確認で消去できます。
                 </li>
               </ul>
             </div>

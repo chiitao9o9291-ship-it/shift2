@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
@@ -12,14 +12,60 @@ import {
 } from '../types/domain';
 import { formatMinToTime } from '../lib/time';
 import {
+  searchPlaceArea,
+  type PlaceSearchCandidate,
+} from '../lib/placeSearch';
+import {
+  IconAlert,
   IconCheck,
   IconClose,
   IconExpand,
   IconFit,
+  IconLocate,
   IconLock,
   IconPin,
+  IconSearch,
   IconUnlock,
 } from './Icons';
+
+type MapLayerKey = 'standard' | 'pale' | 'aerial';
+
+interface MapLayerConfig {
+  label: string;
+  url: string;
+  attribution: string;
+  maxNativeZoom: number;
+  maxZoom: number;
+}
+
+const MAP_LAYERS: Record<MapLayerKey, MapLayerConfig> = {
+  standard: {
+    label: '標準地図',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
+    maxNativeZoom: 19,
+    maxZoom: 19,
+  },
+  pale: {
+    label: '淡色',
+    url: 'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png',
+    attribution:
+      '出典：<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener noreferrer">国土地理院（淡色地図）</a>',
+    maxNativeZoom: 18,
+    maxZoom: 19,
+  },
+  aerial: {
+    label: '航空写真',
+    url: 'https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg',
+    attribution:
+      '出典：<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener noreferrer">国土地理院（シームレス写真）</a>',
+    maxNativeZoom: 18,
+    maxZoom: 19,
+  },
+};
+
+const MAP_LAYER_ORDER: MapLayerKey[] = ['standard', 'pale', 'aerial'];
 
 function escapeHtml(raw: string): string {
   return raw
@@ -63,8 +109,13 @@ export function MapPanel({
 }: MapPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
+  const currentLocLayerRef = useRef<L.LayerGroup | null>(null);
+  const currentLocTimerRef = useRef<number | null>(null);
+  const locateFallbackTimerRef = useRef<number | null>(null);
   const draftMarkerRef = useRef<L.Marker | null>(null);
+  const tileErrorCountRef = useRef(0);
 
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
@@ -72,8 +123,24 @@ export function MapPanel({
   const [mapUnlocked, setMapUnlocked] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [draftPin, setDraftPin] = useState<LatLng | null>(null);
+  const [layerKey, setLayerKey] = useState<MapLayerKey>('standard');
   const [tileError, setTileError] = useState(false);
-  const tileErrorCountRef = useRef(0);
+
+  // Station / town search state (ephemeral, never persisted to localStorage)
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchResults, setSearchResults] = useState<PlaceSearchCandidate[]>([]);
+  const [searchFeedback, setSearchFeedback] = useState<{
+    message: string;
+    tone: 'warn' | 'danger' | 'info';
+  } | null>(null);
+
+  // Geolocation state (ephemeral, never persisted or transmitted)
+  const [locating, setLocating] = useState(false);
+  const [locateNotice, setLocateNotice] = useState<{
+    message: string;
+    tone: 'warn' | 'info';
+  } | null>(null);
 
   const isPicking = pinPickTarget !== null;
   const interactive = isDesktop || mapUnlocked || isPicking || isFullscreen;
@@ -100,6 +167,44 @@ export function MapPanel({
     }
   }, [pinPickTarget, initialPickLocation]);
 
+  // Clear ephemeral search/locate UI when leaving or cleaning up
+  useEffect(() => {
+    return () => {
+      if (currentLocTimerRef.current !== null) {
+        window.clearTimeout(currentLocTimerRef.current);
+      }
+      if (locateFallbackTimerRef.current !== null) {
+        window.clearTimeout(locateFallbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const createTileLayer = useCallback((key: MapLayerKey) => {
+    const cfg = MAP_LAYERS[key];
+    const layer = L.tileLayer(cfg.url, {
+      attribution: cfg.attribution,
+      maxNativeZoom: cfg.maxNativeZoom,
+      maxZoom: cfg.maxZoom,
+      crossOrigin: false,
+    });
+
+    layer.on('tileerror', () => {
+      tileErrorCountRef.current += 1;
+      if (tileErrorCountRef.current >= 2) {
+        setTileError(true);
+      }
+    });
+
+    layer.on('tileload', () => {
+      if (tileErrorCountRef.current > 0) {
+        tileErrorCountRef.current = 0;
+        setTileError(false);
+      }
+    });
+
+    return layer;
+  }, []);
+
   // Initialize Leaflet map once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -107,36 +212,21 @@ export function MapPanel({
     const map = L.map(containerRef.current, {
       center: [DEFAULT_MAP_CENTER.lat, DEFAULT_MAP_CENTER.lng],
       zoom: 14,
-      zoomControl: true,
+      zoomControl: false,
       attributionControl: true,
     });
 
-    const tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
-      maxZoom: 19,
-      crossOrigin: false,
-    });
+    L.control.zoom({ position: 'topleft' }).addTo(map);
 
-    tileLayer.on('tileerror', () => {
-      tileErrorCountRef.current += 1;
-      if (tileErrorCountRef.current >= 2) {
-        setTileError(true);
-      }
-    });
-
-    tileLayer.on('tileload', () => {
-      if (tileErrorCountRef.current > 0) {
-        tileErrorCountRef.current = 0;
-        setTileError(false);
-      }
-    });
-
-    tileLayer.addTo(map);
+    const initialLayer = createTileLayer('standard');
+    initialLayer.addTo(map);
     const layerGroup = L.layerGroup().addTo(map);
+    const currentLocGroup = L.layerGroup().addTo(map);
 
     mapRef.current = map;
+    tileLayerRef.current = initialLayer;
     layerGroupRef.current = layerGroup;
+    currentLocLayerRef.current = currentLocGroup;
 
     const resizeObserver = new ResizeObserver(() => {
       map.invalidateSize({ animate: false });
@@ -147,9 +237,30 @@ export function MapPanel({
       resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
+      tileLayerRef.current = null;
       layerGroupRef.current = null;
+      currentLocLayerRef.current = null;
     };
-  }, []);
+  }, [createTileLayer]);
+
+  // Swap tile layer cleanly when user switches between Standard / Pale / Aerial
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    tileErrorCountRef.current = 0;
+    setTileError(false);
+
+    if (tileLayerRef.current) {
+      tileLayerRef.current.remove();
+      tileLayerRef.current = null;
+    }
+
+    const nextLayer = createTileLayer(layerKey);
+    nextLayer.addTo(map);
+    nextLayer.bringToBack();
+    tileLayerRef.current = nextLayer;
+  }, [layerKey, createTileLayer]);
 
   // Toggle Leaflet interactions based on scroll protection state
   useEffect(() => {
@@ -173,6 +284,37 @@ export function MapPanel({
       }
     });
   }, [interactive]);
+
+  // Fit bounds helper
+  const fitAllPoints = useCallback(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const coords: [number, number][] = [];
+    helpers.forEach((h) => {
+      if (h.baseLocation) {
+        if (!routeResult || !selectedHelperFilter || selectedHelperFilter === h.id) {
+          coords.push([h.baseLocation.lat, h.baseLocation.lng]);
+        }
+      }
+    });
+    visits.forEach((v) => {
+      if (!v.location) return;
+      if (routeResult && selectedHelperFilter) {
+        const route = routeResult.routes.find((r) => r.helperId === selectedHelperFilter);
+        if (!route?.stops.some((s) => s.visitId === v.id)) return;
+      }
+      coords.push([v.location.lat, v.location.lng]);
+    });
+
+    if (coords.length === 0) {
+      map.setView([DEFAULT_MAP_CENTER.lat, DEFAULT_MAP_CENTER.lng], 14);
+    } else if (coords.length === 1) {
+      map.setView(coords[0], 15);
+    } else {
+      map.fitBounds(L.latLngBounds(coords), { padding: [46, 46], maxZoom: 16 });
+    }
+  }, [helpers, visits, routeResult, selectedHelperFilter]);
 
   // Invalidate map size when toggling fullscreen, pin pick mode, or mobile 'map' tab
   useEffect(() => {
@@ -301,7 +443,6 @@ export function MapPanel({
         }
 
         segments.forEach((segCoords) => {
-          // Base -> first stop of segment (dashed line)
           if (helper.baseLocation && segCoords.length > 0) {
             L.polyline(
               [[helper.baseLocation.lat, helper.baseLocation.lng], segCoords[0]],
@@ -314,12 +455,11 @@ export function MapPanel({
             ).addTo(group);
           }
 
-          // Between visits inside same shift slot (solid line)
           if (segCoords.length >= 2) {
             L.polyline(segCoords, {
               color: helper.color,
               weight: 4.5,
-              opacity: 0.9,
+              opacity: 0.92,
             }).addTo(group);
           }
         });
@@ -367,7 +507,6 @@ export function MapPanel({
       if (!visit.location) return;
       const entries = assignedLookup.get(visit.id) ?? [];
 
-      // When filtering by a helper on results, hide unassigned / other helpers
       if (routeResult && selectedHelperFilter && entries.length === 0) {
         return;
       }
@@ -381,8 +520,8 @@ export function MapPanel({
         : primary
         ? primary.helper.color
         : routeResult
-        ? '#B45309'
-        : '#475569';
+        ? '#B25E00'
+        : '#6C6C70';
       const labelText = isDualPair
         ? '2人'
         : primary
@@ -423,7 +562,7 @@ export function MapPanel({
         });
         if (hasError) {
           popupLines.push(
-            '<span style="color:#B91C3C;font-weight:700;">⚠ 警告あり（ルートタブで調整してください）</span>'
+            '<span style="color:#D70015;font-weight:700;">⚠ 警告あり（ルートタブで調整してください）</span>'
           );
         }
       } else if (primary) {
@@ -434,18 +573,18 @@ export function MapPanel({
         );
         if (primary.isTwoPerson) {
           popupLines.push(
-            '<span style="color:#B91C3C;font-weight:700;">⚠ 2人介助：あと1名不足しています</span>'
+            '<span style="color:#D70015;font-weight:700;">⚠ 2人介助：あと1名不足しています</span>'
           );
         } else if (hasError) {
           popupLines.push(
-            '<span style="color:#B91C3C;font-weight:700;">⚠ 警告あり（ルートタブで調整してください）</span>'
+            '<span style="color:#D70015;font-weight:700;">⚠ 警告あり（ルートタブで調整してください）</span>'
           );
         }
       } else if (routeResult) {
         popupLines.push(
           visit.requiredStaff === 2
-            ? '<span style="color:#B91C3C;font-weight:700;">未割当（2人介助）</span>'
-            : '<span style="color:#9A5005;font-weight:700;">未割当</span>'
+            ? '<span style="color:#D70015;font-weight:700;">未割当（2人介助）</span>'
+            : '<span style="color:#B25E00;font-weight:700;">未割当</span>'
         );
       }
       if (visit.memo) {
@@ -455,37 +594,6 @@ export function MapPanel({
       marker.addTo(group);
     });
   }, [helpers, visits, routeResult, helperMap, visitMap, selectedHelperFilter, selectedVisitId, isPicking, onSelectVisit]);
-
-  // Fit bounds helper
-  const fitAllPoints = () => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    const coords: [number, number][] = [];
-    helpers.forEach((h) => {
-      if (h.baseLocation) {
-        if (!routeResult || !selectedHelperFilter || selectedHelperFilter === h.id) {
-          coords.push([h.baseLocation.lat, h.baseLocation.lng]);
-        }
-      }
-    });
-    visits.forEach((v) => {
-      if (!v.location) return;
-      if (routeResult && selectedHelperFilter) {
-        const route = routeResult.routes.find((r) => r.helperId === selectedHelperFilter);
-        if (!route?.stops.some((s) => s.visitId === v.id)) return;
-      }
-      coords.push([v.location.lat, v.location.lng]);
-    });
-
-    if (coords.length === 0) {
-      map.setView([DEFAULT_MAP_CENTER.lat, DEFAULT_MAP_CENTER.lng], 14);
-    } else if (coords.length === 1) {
-      map.setView(coords[0], 15);
-    } else {
-      map.fitBounds(L.latLngBounds(coords), { padding: [44, 44], maxZoom: 16 });
-    }
-  };
 
   useEffect(() => {
     if (isPicking) return;
@@ -502,75 +610,379 @@ export function MapPanel({
     map.panTo([visit.location.lat, visit.location.lng], { animate: true });
   }, [selectedVisitId, visitMap, isPicking]);
 
+  // Jump map to a selected search candidate (does NOT save or modify any pins)
+  const jumpToCandidate = useCallback((candidate: PlaceSearchCandidate) => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (!isDesktop) setMapUnlocked(true);
+
+    if (candidate.boundingBox) {
+      const [south, north, west, east] = candidate.boundingBox;
+      const latSpan = Math.abs(north - south);
+      const lngSpan = Math.abs(east - west);
+      if (latSpan > 0.002 && latSpan < 0.3 && lngSpan > 0.002 && lngSpan < 0.3) {
+        map.fitBounds(
+          [
+            [south, west],
+            [north, east],
+          ],
+          { padding: [36, 36], maxZoom: 15, animate: true }
+        );
+      } else {
+        map.flyTo([candidate.lat, candidate.lng], 15, { animate: true, duration: 0.7 });
+      }
+    } else {
+      map.flyTo([candidate.lat, candidate.lng], 15, { animate: true, duration: 0.7 });
+    }
+
+    setSearchResults([]);
+    setSearchFeedback({
+      message: `「${candidate.name}」周辺へ移動しました（ピンは変更されていません）。`,
+      tone: 'info',
+    });
+  }, [isDesktop]);
+
+  // Submit-only station/town search (Nominatim prohibits autocomplete-on-typing)
+  const handleSearchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSearchResults([]);
+    setSearchFeedback(null);
+    setLocateNotice(null);
+    setSearchBusy(true);
+
+    try {
+      const res = await searchPlaceArea(searchQuery);
+      if (!res.ok) {
+        setSearchFeedback({
+          message: res.message,
+          tone: res.blocked ? 'danger' : 'warn',
+        });
+        return;
+      }
+
+      if (res.results.length === 1) {
+        jumpToCandidate(res.results[0]);
+      } else {
+        setSearchResults(res.results);
+      }
+    } finally {
+      setSearchBusy(false);
+    }
+  };
+
+  // Ephemeral current location jump (never stored in localStorage or sent anywhere)
+  const handleLocateCurrent = () => {
+    setSearchResults([]);
+    if (locateFallbackTimerRef.current !== null) {
+      window.clearTimeout(locateFallbackTimerRef.current);
+      locateFallbackTimerRef.current = null;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLocateNotice({
+        message: 'お使いのブラウザは現在地取得に対応していません。手動で地図を動かしてください。',
+        tone: 'warn',
+      });
+      return;
+    }
+
+    setLocating(true);
+    setLocateNotice(null);
+
+    let settled = false;
+    locateFallbackTimerRef.current = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      locateFallbackTimerRef.current = null;
+      setLocating(false);
+      setLocateNotice({
+        message:
+          '位置情報の応答が確認できませんでした。ブラウザの許可設定をご確認のうえ、手動で地図を動かしてください。',
+        tone: 'warn',
+      });
+    }, 10000);
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (settled) return;
+        settled = true;
+        if (locateFallbackTimerRef.current !== null) {
+          window.clearTimeout(locateFallbackTimerRef.current);
+          locateFallbackTimerRef.current = null;
+        }
+
+        setLocating(false);
+        const map = mapRef.current;
+        const locGroup = currentLocLayerRef.current;
+        if (!map || !locGroup) return;
+
+        const { latitude, longitude } = pos.coords;
+        if (!isDesktop) setMapUnlocked(true);
+        map.flyTo([latitude, longitude], 15, { animate: true, duration: 0.7 });
+
+        locGroup.clearLayers();
+        if (currentLocTimerRef.current !== null) {
+          window.clearTimeout(currentLocTimerRef.current);
+        }
+
+        const pulseIcon = L.divIcon({
+          className: 'pin-icon-wrap',
+          html: '<div class="map-current-loc-dot" aria-label="現在地の目安"></div>',
+          iconSize: [22, 22],
+          iconAnchor: [11, 11],
+        });
+        L.marker([latitude, longitude], { icon: pulseIcon, interactive: false, zIndexOffset: 900 }).addTo(
+          locGroup
+        );
+
+        currentLocTimerRef.current = window.setTimeout(() => {
+          locGroup.clearLayers();
+          currentLocTimerRef.current = null;
+        }, 15000);
+
+        setLocateNotice({
+          message: '現在地周辺へ移動しました（座標は保存・送信されません）。',
+          tone: 'info',
+        });
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        if (locateFallbackTimerRef.current !== null) {
+          window.clearTimeout(locateFallbackTimerRef.current);
+          locateFallbackTimerRef.current = null;
+        }
+
+        setLocating(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setLocateNotice({
+            message:
+              '位置情報の利用が許可されていません。端末やブラウザの設定を確認するか、手動で地図を動かしてください。',
+            tone: 'warn',
+          });
+        } else if (err.code === err.TIMEOUT) {
+          setLocateNotice({
+            message:
+              '現在地の取得がタイムアウトしました。電波状況をご確認のうえ、手動で地図を動かしてください。',
+            tone: 'warn',
+          });
+        } else {
+          setLocateNotice({
+            message: '現在地を取得できませんでした。手動で地図を動かして位置を確認してください。',
+            tone: 'warn',
+          });
+        }
+      },
+      {
+        enableHighAccuracy: false,
+        timeout: 8000,
+        maximumAge: 60000,
+      }
+    );
+  };
+
   return (
     <section
       className={`map-shell${showFullscreen ? ' map-shell-fullscreen' : ''}`}
       aria-label="地図表示エリア"
     >
-      {isPicking ? (
+      {isPicking && (
         <div className="map-guide-banner" role="status">
-          <IconPin size={18} />
+          <IconPin size={17} />
           <span>
-            地図をタップして「{pinPickTarget.label}」の位置にピンを置いてください（ピンはドラッグで微調整できます）
+            地図をタップして「{pinPickTarget.label}」にピンを置いてください（ドラッグで微調整可）
           </span>
         </div>
-      ) : (
-        <div className="map-toolbar">
-          <div className="map-toolbar-left">
-            <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--text-main)', whiteSpace: 'nowrap' }}>
-              {!isDesktop
-                ? '地図'
-                : activeTab === 'results' && routeResult
-                ? 'ルート地図'
-                : '拠点・訪問先の地図'}
-            </span>
-            {!isDesktop && !isFullscreen && (
-              <button
-                id="btn-toggle-map-lock"
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setMapUnlocked((prev) => !prev)}
-              >
-                {mapUnlocked ? <IconLock size={14} /> : <IconUnlock size={14} />}
-                <span>{mapUnlocked ? 'スクロール優先に戻す' : '地図を動かす'}</span>
-              </button>
-            )}
-          </div>
-
-          <div className="map-toolbar-right">
-            <button
-              id="btn-map-fit"
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={fitAllPoints}
-            >
-              <IconFit size={14} />
-              <span>全体表示</span>
-            </button>
-            {!isDesktop && (
-              <button
-                id="btn-map-fullscreen"
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => {
-                  setIsFullscreen((prev) => !prev);
-                  if (!isFullscreen) setMapUnlocked(true);
-                }}
-              >
-                {isFullscreen ? <IconClose size={14} /> : <IconExpand size={14} />}
-                <span>{isFullscreen ? '閉じる' : '拡大'}</span>
-              </button>
-            )}
-          </div>
-        </div>
       )}
+
+      {/* Station / Town Search Bar with strict client-side privacy blocking */}
+      <div className="map-search-bar">
+        <form className="map-search-form" onSubmit={handleSearchSubmit} noValidate>
+          <div className="map-search-input-wrap">
+            <IconSearch size={15} className="map-search-icon" />
+            <input
+              id="map-search-input"
+              type="search"
+              className="map-search-input"
+              placeholder="駅名・町名で移動（番地不可）"
+              aria-label="駅名・町名で地図を移動（番地不可）"
+              value={searchQuery}
+              autoComplete="off"
+              enterKeyHint="search"
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                if (searchFeedback) setSearchFeedback(null);
+                if (searchResults.length > 0) setSearchResults([]);
+              }}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                className="map-search-clear"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSearchFeedback(null);
+                  setSearchResults([]);
+                }}
+                aria-label="検索文字を消去"
+              >
+                <IconClose size={14} />
+              </button>
+            )}
+          </div>
+          <button
+            id="btn-map-search"
+            type="submit"
+            className="map-search-submit"
+            disabled={searchBusy}
+          >
+            {searchBusy ? '検索中' : '移動'}
+          </button>
+        </form>
+
+        {searchFeedback && (
+          <div
+            className={`map-search-feedback map-search-feedback-${searchFeedback.tone}`}
+            role="alert"
+          >
+            <span className="map-search-feedback-content">
+              {searchFeedback.tone !== 'info' && <IconAlert size={14} />}
+              <span>{searchFeedback.message}</span>
+            </span>
+            <button
+              type="button"
+              className="map-inline-dismiss"
+              onClick={() => setSearchFeedback(null)}
+              aria-label="メッセージを閉じる"
+            >
+              <IconClose size={14} />
+            </button>
+          </div>
+        )}
+
+        {searchResults.length > 0 && (
+          <div className="map-search-results" role="listbox" aria-label="検索候補">
+            {searchResults.map((cand) => (
+              <button
+                key={cand.id}
+                type="button"
+                role="option"
+                aria-selected={false}
+                className="map-search-result-item"
+                onClick={() => jumpToCandidate(cand)}
+              >
+                <strong>{cand.name}</strong>
+                <span>{cand.displayName}</span>
+              </button>
+            ))}
+            <div className="map-search-credit">
+              検索データ：&copy; OpenStreetMap contributors
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="map-viewport-wrap">
         <div ref={containerRef} className="map-container" />
 
-        {tileError && (
-          <div className="map-tile-error" role="alert">
-            背景地図の読み込みに失敗しています（オフラインまたは接続制限の可能性があります）。ピン設置やルート計算はそのまま利用できます。
+        {/* Top-right translucent segmented map layer switcher */}
+        <div
+          className="map-layer-switcher"
+          role="group"
+          aria-label="地図の種類"
+        >
+          {MAP_LAYER_ORDER.map((key) => (
+            <button
+              key={key}
+              id={`map-layer-${key}`}
+              type="button"
+              aria-pressed={layerKey === key}
+              className={`map-layer-btn${layerKey === key ? ' active' : ''}`}
+              onClick={() => setLayerKey(key)}
+            >
+              {MAP_LAYERS[key].label}
+            </button>
+          ))}
+        </div>
+
+        {/* Right-side floating glass controls */}
+        <div className="map-fab-stack">
+          <button
+            id="btn-map-locate"
+            type="button"
+            className="map-fab-btn"
+            onClick={handleLocateCurrent}
+            disabled={locating}
+            aria-label="現在地へ移動"
+            title="現在地へ移動（座標は保存・送信しません）"
+          >
+            <IconLocate size={18} className={locating ? 'map-spin-pulse' : undefined} />
+          </button>
+
+          <button
+            id="btn-map-fit"
+            type="button"
+            className="map-fab-btn"
+            onClick={fitAllPoints}
+            aria-label="全体表示"
+            title="登録ピンを全体表示"
+          >
+            <IconFit size={18} />
+          </button>
+
+          {!isDesktop && !isFullscreen && !isPicking && (
+            <button
+              id="btn-toggle-map-lock"
+              type="button"
+              className={`map-fab-btn${mapUnlocked ? ' active' : ''}`}
+              onClick={() => setMapUnlocked((prev) => !prev)}
+              aria-label={mapUnlocked ? 'スクロール優先に戻す' : '地図を動かす'}
+              title={mapUnlocked ? 'スクロール優先に戻す' : '地図を動かす'}
+            >
+              {mapUnlocked ? <IconLock size={17} /> : <IconUnlock size={17} />}
+            </button>
+          )}
+
+          {!isDesktop && !isPicking && (
+            <button
+              id="btn-map-fullscreen"
+              type="button"
+              className="map-fab-btn"
+              onClick={() => {
+                setIsFullscreen((prev) => !prev);
+                if (!isFullscreen) setMapUnlocked(true);
+              }}
+              aria-label={isFullscreen ? '拡大を閉じる' : '地図を拡大'}
+              title={isFullscreen ? '拡大を閉じる' : '地図を拡大'}
+            >
+              {isFullscreen ? <IconClose size={18} /> : <IconExpand size={17} />}
+            </button>
+          )}
+        </div>
+
+        {(tileError || locateNotice) && (
+          <div className="map-floating-notices">
+            {tileError && (
+              <div className="map-tile-error" role="alert">
+                背景地図（{MAP_LAYERS[layerKey].label}）を読み込めませんでした。オフラインまたは接続制限の可能性があります。ピン設置やルート計算は続けられます。
+              </div>
+            )}
+            {locateNotice && (
+              <div
+                className={`map-locate-notice map-locate-notice-${locateNotice.tone}`}
+                role="status"
+              >
+                <span>{locateNotice.message}</span>
+                <button
+                  type="button"
+                  className="map-inline-dismiss"
+                  onClick={() => setLocateNotice(null)}
+                  aria-label="通知を閉じる"
+                >
+                  <IconClose size={14} />
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -583,7 +995,7 @@ export function MapPanel({
               onClick={() => setMapUnlocked(true)}
             >
               <IconUnlock size={16} />
-              <span>地図を操作する（スクロール優先中）</span>
+              <span>地図を操作する</span>
             </button>
           </div>
         )}
@@ -593,10 +1005,10 @@ export function MapPanel({
         <div className="map-pick-footer">
           <span className="map-pick-coords tabular">
             {draftPin
-              ? `選択中：${draftPin.lat.toFixed(5)}, ${draftPin.lng.toFixed(5)}`
-              : 'まだピンが置かれていません（地図上をタップしてください）'}
+              ? `${draftPin.lat.toFixed(5)}, ${draftPin.lng.toFixed(5)}`
+              : '地図上をタップしてピンを配置'}
           </span>
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div className="map-pick-actions">
             <button
               id="btn-pin-cancel"
               type="button"
@@ -628,7 +1040,7 @@ export function MapPanel({
               className={`filter-chip${selectedHelperFilter === null ? ' active' : ''}`}
               onClick={() => onSelectHelperFilter(null)}
             >
-              全員表示
+              全員
             </button>
             {helpers.map((h) => (
               <button

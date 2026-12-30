@@ -13,11 +13,11 @@ import { STOP_WARNING_BADGE_LABELS } from '../lib/manualRoute';
 import { formatDuration, formatMinToTime } from '../lib/time';
 import {
   IconAlert,
+  IconChevronRight,
   IconCopy,
   IconDemo,
   IconEdit,
   IconList,
-  IconPin,
   IconRoute,
   IconSliders,
   IconTimeline,
@@ -42,6 +42,7 @@ interface ResultTabProps {
   onSelectVisit: (visitId: string, jumpToMap?: boolean) => void;
   onEditVisit: (visitId: string) => void;
   onRequestLoadDummy: () => void;
+  onRequestRegenerateRoute: () => void;
   onManualMove: (
     visitId: string,
     targetHelperId: string,
@@ -67,6 +68,7 @@ export function ResultTab({
   onSelectVisit,
   onEditVisit,
   onRequestLoadDummy,
+  onRequestRegenerateRoute,
   onManualMove,
   onManualUnassign,
   onManualAssign,
@@ -91,11 +93,11 @@ export function ResultTab({
         <p className="empty-title">{dateLabel} のルート案はまだありません</p>
         <p className="empty-desc">
           {helpers.length === 0 || visits.length === 0
-            ? '「ヘルパー」と「訪問先」を登録してから、下のボタンでルート案を作成してください。'
+            ? '「ヘルパー」と「訪問先」を登録してから、下のボタンでルート案を作成できます。'
             : `稼働${helpers.filter((h) => h.working !== false).length}名・訪問予定${visits.length}件から、相性・性別・資格・2人介助・中抜け枠・移動時間を考慮したルート案を作成できます。`}
         </p>
         {helpers.length === 0 && visits.length === 0 && (
-          <button type="button" className="btn btn-secondary" onClick={onRequestLoadDummy}>
+          <button type="button" className="btn btn-soft" onClick={onRequestLoadDummy}>
             <IconDemo size={16} />
             <span>ダミーデータを読み込んで試す</span>
           </button>
@@ -118,25 +120,30 @@ export function ResultTab({
   };
 
   return (
-    <div className="result-tab-wrap">
-      <div className="section-header compact-section-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
-          <h2 className="section-title">
-            ルート結果
-            <span className="section-date-sub">（{dateLabel}）</span>
-          </h2>
-          {routeResult.manuallyEdited && (
+    <div className="result-tab-wrap ios-tab-content">
+      <div className="ios-list-header">
+        <div className="ios-list-header-title">
+          <h2 className="section-title">ルート</h2>
+          {routeResult.manuallyEdited ? (
             <span className="badge badge-primary compact-badge">手動調整済</span>
+          ) : (
+            <span className="ios-list-header-sub tabular">
+              {routeResult.calculatedAt} 計算
+            </span>
           )}
         </div>
-        <span className="form-hint tabular" style={{ flexShrink: 0 }}>
-          {routeResult.manuallyEdited && routeResult.lastManualEditAt
-            ? `調整：${routeResult.lastManualEditAt}`
-            : `計算：${routeResult.calculatedAt}`}
-        </span>
+        <button
+          id="btn-regenerate-route"
+          type="button"
+          className="ios-add-pill ios-mobile-only-inline"
+          onClick={onRequestRegenerateRoute}
+        >
+          <IconRoute size={14} />
+          <span>再作成</span>
+        </button>
       </div>
 
-      {/* View Switch & Quick Actions Toolbar */}
+      {/* Unified iOS Segmented View Switch & Quick Actions */}
       <div className="result-toolbar">
         <div className="result-view-switch" role="group" aria-label="表示切替">
           <button
@@ -147,7 +154,7 @@ export function ResultTab({
             onClick={() => setViewMode('list')}
           >
             <IconList size={14} />
-            <span>リスト表示</span>
+            <span>リスト</span>
           </button>
           <button
             id="btn-view-timeline"
@@ -165,28 +172,29 @@ export function ResultTab({
           <button
             id="btn-undo-manual-edit"
             type="button"
-            className="btn btn-secondary btn-sm compact-action-btn"
+            className="ios-toolbar-pill"
             disabled={!canUndo}
             onClick={onUndoManualEdit}
             title={canUndo ? '直前の操作を元に戻します' : '戻せる操作はありません'}
           >
             <IconUndo size={14} />
-            <span>1手戻す</span>
+            <span>戻す</span>
           </button>
           <button
             id="btn-open-line-copy"
             type="button"
-            className="btn btn-secondary btn-sm compact-action-btn"
+            className="ios-toolbar-pill"
             onClick={() => openLineCopy(selectedHelperFilter)}
           >
             <IconCopy size={14} />
-            <span>LINEコピー</span>
+            <span>LINE</span>
           </button>
         </div>
       </div>
 
-      <div className="summary-grid">
-        <div className="summary-tile">
+      {/* Unified 3-column KPI Card */}
+      <div className="ios-kpi-card" role="group" aria-label="ルート集計">
+        <div className="ios-kpi-cell">
           <span className="summary-label">割当済</span>
           <span
             className={`summary-value tabular${
@@ -195,10 +203,10 @@ export function ResultTab({
                 : ''
             }`}
           >
-            {routeResult.assignedCount} / {routeResult.totalVisits}件
+            {routeResult.assignedCount}/{routeResult.totalVisits}件
           </span>
         </div>
-        <div className="summary-tile">
+        <div className="ios-kpi-cell">
           <span className="summary-label">未割当・不足</span>
           <span
             className={`summary-value tabular${
@@ -208,8 +216,8 @@ export function ResultTab({
             {routeResult.unassigned.length}件
           </span>
         </div>
-        <div className="summary-tile">
-          <span className="summary-label">合計移動目安</span>
+        <div className="ios-kpi-cell">
+          <span className="summary-label">移動目安</span>
           <span className="summary-value tabular">
             {formatDuration(routeResult.totalTravelMin)}
           </span>
@@ -224,13 +232,13 @@ export function ResultTab({
           style={{ margin: 0 }}
           role="status"
         >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+          <span className="notice-inline-flex">
             <IconAlert size={15} />
             <span>
               {errorStopCount > 0 ? (
                 <>
-                  確認が必要な警告（重複・休憩かぶり・性別／資格不足・2人介助不足等）が{' '}
-                  <strong>{errorStopCount}件</strong> あります（各枠をタップして調整できます）。
+                  警告（重複・休憩かぶり・性別／資格不足・2人介助不足等）が{' '}
+                  <strong>{errorStopCount}件</strong> あります。行をタップして調整できます。
                 </>
               ) : (
                 <>
@@ -244,11 +252,10 @@ export function ResultTab({
 
       {avoidCount > 0 && errorStopCount === 0 && (
         <div className="notice-banner notice-banner-warn" style={{ margin: 0 }} role="status">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+          <span className="notice-inline-flex">
             <IconAlert size={15} />
             <span>
-              相性「<strong>△ できれば避ける</strong>」での割り当てが{' '}
-              <strong>{avoidCount}件</strong> あります（各枠に理由を表示しています）。
+              相性「<strong>△ できれば避ける</strong>」での割当が <strong>{avoidCount}件</strong> あります。
             </span>
           </span>
         </div>
@@ -259,7 +266,7 @@ export function ResultTab({
           className="notice-banner notice-banner-warn"
           style={{ margin: 0, flexDirection: 'column', gap: '4px' }}
         >
-          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+          <strong className="notice-inline-flex">
             <IconAlert size={15} />
             <span>確認事項</span>
           </strong>
@@ -278,8 +285,8 @@ export function ResultTab({
       {routeResult.unassigned.length > 0 && (
         <section className="unassigned-card" aria-label="割り当てできなかった訪問先">
           <h3 className="unassigned-title">
-            <IconAlert size={17} />
-            <span>割り当てできなかった・不足のある訪問先（{routeResult.unassigned.length}件）</span>
+            <IconAlert size={16} />
+            <span>未割当・不足（{routeResult.unassigned.length}件）</span>
           </h3>
           {routeResult.unassigned.map((item) => (
             <div key={item.visitId} className="unassigned-item">
@@ -301,15 +308,15 @@ export function ResultTab({
                     }
                   >
                     <IconSliders size={13} />
-                    <span>手動で割り当てる</span>
+                    <span>手動割当</span>
                   </button>
                   <button
                     type="button"
-                    className="btn btn-secondary btn-sm compact-action-btn"
+                    className="btn btn-soft btn-sm compact-action-btn"
                     onClick={() => onEditVisit(item.visitId)}
                   >
                     <IconEdit size={13} />
-                    <span>編集・ピン設定</span>
+                    <span>編集</span>
                   </button>
                 </div>
               </div>
@@ -326,13 +333,13 @@ export function ResultTab({
 
       {/* Helper filter chips */}
       {helpers.length > 1 && (
-        <div className="preset-row" role="group" aria-label="ヘルパーで絞り込み">
+        <div className="ios-filter-scroll" role="group" aria-label="ヘルパーで絞り込み">
           <button
             type="button"
             className={`filter-chip${selectedHelperFilter === null ? ' active' : ''}`}
             onClick={() => onSelectHelperFilter(null)}
           >
-            全員表示
+            全員
           </button>
           {helpers.map((h) => (
             <button
@@ -371,41 +378,36 @@ export function ResultTab({
           return (
             <article key={route.helperId} className="route-card">
               <div className="route-card-head">
-                <div className="entity-title-row">
+                <div className="route-card-head-left">
                   <span className="color-dot" style={{ background: helper.color }} />
                   <span className="entity-name">{helper.name}</span>
-                  <span className="badge badge-neutral compact-badge">
-                    {TRAVEL_MODE_LABELS[helper.travelMode]}
+                  <span className="route-card-sub tabular">
+                    {TRAVEL_MODE_LABELS[helper.travelMode]} ・ {route.stops.length}件 ・ 移動{route.totalTravelMin}分
                   </span>
                   {helper.working === false && (
                     <span className="badge badge-neutral compact-badge">休み</span>
                   )}
                 </div>
                 <div className="route-card-head-right">
-                  <div className="entity-meta tabular" style={{ fontSize: '0.78rem' }}>
-                    <span>{route.stops.length}件</span>
-                    <span>移動 約{route.totalTravelMin}分</span>
-                    <span>約{route.totalDistanceKm.toFixed(1)}km</span>
-                  </div>
                   {helper.working !== false && (
                     <button
                       id={`btn-absence-reassign-${helper.id}`}
                       type="button"
-                      className="btn btn-danger-outline btn-sm compact-icon-btn"
+                      className="ios-card-action-danger"
                       onClick={() => onRequestAbsenceReassign(helper.id)}
                       aria-label={`${helper.name}を急な欠勤として再振り分け`}
                     >
-                      <IconUserX size={12} />
-                      <span>欠勤再振り分け</span>
+                      <IconUserX size={13} />
+                      <span>欠勤</span>
                     </button>
                   )}
                   <button
                     type="button"
-                    className="btn btn-secondary btn-sm compact-icon-btn"
+                    className="ios-card-action-btn"
                     onClick={() => openLineCopy(helper.id)}
                     aria-label={`${helper.name}の予定をLINEコピー`}
                   >
-                    <IconCopy size={12} />
+                    <IconCopy size={13} />
                     <span>LINE</span>
                   </button>
                 </div>
@@ -413,7 +415,7 @@ export function ResultTab({
 
               <div className="route-timeline">
                 {route.stops.length === 0 ? (
-                  <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                  <p className="route-empty-note">
                     {helper.working === false
                       ? 'この日はお休み（非稼働）に設定されています。'
                       : '割り当てられた訪問予定はありません。'}
@@ -433,16 +435,13 @@ export function ResultTab({
                       .filter((n): n is string => Boolean(n));
 
                     return (
-                      <div
-                        key={`${helper.id}-${stop.visitId}`}
-                        style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
-                      >
+                      <div key={`${helper.id}-${stop.visitId}`} className="route-stop-group">
                         {stop.afterBreak &&
                           stop.breakStartMin !== undefined &&
                           stop.breakEndMin !== undefined && (
                             <div className="break-divider tabular">
                               <span>
-                                休憩・中抜け（{formatMinToTime(stop.breakStartMin)}〜
+                                休憩（{formatMinToTime(stop.breakStartMin)}〜
                                 {formatMinToTime(stop.breakEndMin)}）
                               </span>
                             </div>
@@ -451,20 +450,20 @@ export function ResultTab({
                         <div className="timeline-leg tabular">
                           {stop.fromBase ? (
                             <span>
-                              出発拠点（{formatMinToTime(stop.departPrevMin)}頃）から移動：約
-                              {stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(2)}km）
+                              拠点発 {formatMinToTime(stop.departPrevMin)}頃 ・ 移動 約
+                              {stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(1)}km）
                             </span>
                           ) : stop.order === 1 || stop.afterBreak ? (
-                            <span>拠点ピン未設定のため移動0分で開始</span>
+                            <span>拠点未設定（移動0分）</span>
                           ) : (
                             <span>
-                              移動（{formatMinToTime(stop.departPrevMin)}発）：約
-                              {stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(2)}km）
+                              {formatMinToTime(stop.departPrevMin)}発 ・ 移動 約
+                              {stop.travelFromPrevMin}分（{stop.distanceFromPrevKm.toFixed(1)}km）
                             </span>
                           )}
                           {stop.waitMin > 0 && (
                             <span className="badge badge-neutral compact-badge">
-                              待機 {stop.waitMin}分
+                              待機{stop.waitMin}分
                             </span>
                           )}
                         </div>
@@ -507,76 +506,43 @@ export function ResultTab({
                           <div className="stop-body">
                             <div className="stop-top">
                               <span className="stop-time tabular">
-                                {formatMinToTime(stop.serviceStartMin)} 〜{' '}
+                                {formatMinToTime(stop.serviceStartMin)}〜
                                 {formatMinToTime(stop.serviceEndMin)}
                               </span>
                               <span className="form-hint tabular">
-                                {visit.durationMin}分 / 希望 {visit.windowStart}〜{visit.windowEnd}
+                                {visit.durationMin}分
                               </span>
                             </div>
 
-                            <div className="stop-title-actions">
-                              <div className="stop-name-badges">
-                                <span className="stop-name">{visit.clientLabel}</span>
-                                {isTwoPerson && (
-                                  <span className="badge badge-two-person compact-badge">
-                                    2人介助
-                                  </span>
+                            <div className="stop-name-badges">
+                              <span className="stop-name">{visit.clientLabel}</span>
+                              {isTwoPerson && (
+                                <span className="badge badge-two-person compact-badge">
+                                  2人介助
+                                </span>
+                              )}
+                              {isTwoPerson && partnerNames.length > 0 && (
+                                <span className="badge badge-info compact-badge">
+                                  ペア：{partnerNames.join('・')}
+                                </span>
+                              )}
+                              {stop.compatibility === 'preferred' && (
+                                <span className="badge badge-safe compact-badge">◎ 優先</span>
+                              )}
+                              {stop.compatibility === 'avoid' &&
+                                !manualWarnings.some((w) => w.kind === 'compatibility-avoid') && (
+                                  <span className="badge badge-warn compact-badge">△ 回避</span>
                                 )}
-                                {isTwoPerson && partnerNames.length > 0 && (
-                                  <span className="badge badge-info compact-badge">
-                                    ペア：{partnerNames.join('・')}
-                                  </span>
-                                )}
-                                {stop.compatibility === 'preferred' && (
-                                  <span className="badge badge-safe compact-badge">◎ 優先</span>
-                                )}
-                                {stop.compatibility === 'avoid' &&
-                                  !manualWarnings.some((w) => w.kind === 'compatibility-avoid') && (
-                                    <span className="badge badge-warn compact-badge">△ 回避希望</span>
-                                  )}
-                                {manualWarnings.map((w, wIdx) => (
-                                  <span
-                                    key={wIdx}
-                                    className={`badge compact-badge ${
-                                      w.severity === 'error' ? 'badge-danger' : 'badge-warn'
-                                    }`}
-                                  >
-                                    {STOP_WARNING_BADGE_LABELS[w.kind]}
-                                  </span>
-                                ))}
-                              </div>
-
-                              <div className="stop-action-btns">
-                                <button
-                                  type="button"
-                                  className="badge badge-neutral compact-badge stop-mini-btn"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onSelectVisit(visit.id, false);
-                                    setAdjustTarget({
-                                      kind: 'assigned',
-                                      helperId: helper.id,
-                                      visitId: visit.id,
-                                      stopIndex,
-                                    });
-                                  }}
+                              {manualWarnings.map((w, wIdx) => (
+                                <span
+                                  key={wIdx}
+                                  className={`badge compact-badge ${
+                                    w.severity === 'error' ? 'badge-danger' : 'badge-warn'
+                                  }`}
                                 >
-                                  <IconSliders size={11} />
-                                  <span>調整</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="badge badge-primary compact-badge stop-mini-btn stop-mini-btn-primary"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onSelectVisit(visit.id, true);
-                                  }}
-                                >
-                                  <IconPin size={11} />
-                                  <span>地図</span>
-                                </button>
-                              </div>
+                                  {STOP_WARNING_BADGE_LABELS[w.kind]}
+                                </span>
+                              ))}
                             </div>
 
                             {manualWarnings.length > 0 && (
@@ -598,6 +564,7 @@ export function ResultTab({
                               )}
                             {visit.memo && <span className="stop-memo">{visit.memo}</span>}
                           </div>
+                          <IconChevronRight size={16} className="ios-chevron stop-chevron" />
                         </div>
                       </div>
                     );

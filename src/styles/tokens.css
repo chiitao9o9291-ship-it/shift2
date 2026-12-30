@@ -1,64 +1,76 @@
 :root {
-  --font-sans: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", "Meiryo", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", "Meiryo", system-ui, sans-serif;
 
-  /* Surface & text */
-  --bg-app: #f4f7f6;
+  /* Apple HIG System Surfaces */
+  --bg-app: #f2f2f7;
   --bg-surface: #ffffff;
-  --bg-subtle: #edf2f0;
-  --bg-hover: #e5edea;
-  --border-color: #d6e0dc;
-  --border-strong: #b9c9c3;
+  --bg-elevated: #f9f9fb;
+  --bg-fill: rgba(118, 118, 128, 0.12);
+  --bg-subtle: #e9e9ee;
+  --bg-hover: #e5e5ea;
 
-  --text-main: #152422;
-  --text-secondary: #415652;
-  --text-muted: #5d736e;
+  /* Ultra-thin hairline separators (legacy aliases preserved) */
+  --separator: rgba(60, 60, 67, 0.14);
+  --separator-strong: rgba(60, 60, 67, 0.24);
+  --border-color: var(--separator);
+  --border-strong: var(--separator-strong);
 
-  /* Primary teal (calm healthcare / care-coordination tone) */
-  --primary: #0f766e;
-  --primary-hover: #115e59;
-  --primary-active: #134e4a;
-  --primary-soft: #e6f6f4;
-  --primary-border: #99d6ce;
+  /* Typography colors */
+  --text-main: #1c1c1e;
+  --text-secondary: #6c6c70;
+  --text-muted: #8e8e93;
 
-  /* Status colors */
-  --safe-fg: #15803d;
-  --safe-bg: #ecfdf5;
-  --safe-border: #a7f3d0;
+  /* Unified iOS Accent Blue */
+  --primary: #0071e3;
+  --primary-hover: #005bbf;
+  --primary-active: #004999;
+  --primary-soft: rgba(0, 113, 227, 0.1);
+  --primary-border: rgba(0, 113, 227, 0.28);
 
-  --warn-fg: #9a5005;
-  --warn-bg: #fff8eb;
-  --warn-border: #f7d59c;
+  /* Soft borderless semantic tints */
+  --safe-fg: #1e8e3e;
+  --safe-bg: #e8f7ec;
+  --safe-border: rgba(30, 142, 62, 0.22);
 
-  --danger-fg: #b91c3c;
-  --danger-hover: #9f1239;
-  --danger-bg: #fff1f3;
-  --danger-border: #fecdd6;
+  --warn-fg: #b25e00;
+  --warn-bg: #fff4e0;
+  --warn-border: rgba(178, 94, 0, 0.22);
 
-  --info-fg: #1d4ed8;
-  --info-bg: #eff6ff;
-  --info-border: #bfdbfe;
+  --danger-fg: #d70015;
+  --danger-hover: #b80012;
+  --danger-bg: #ffebeb;
+  --danger-border: rgba(215, 0, 21, 0.22);
+
+  --info-fg: #0066cc;
+  --info-bg: #eaf3ff;
+  --info-border: rgba(0, 102, 204, 0.22);
+
+  --ios-green: #34c759;
 
   /* Spacing & radii */
-  --radius-xs: 6px;
-  --radius-sm: 10px;
+  --radius-xs: 8px;
+  --radius-sm: 12px;
   --radius-md: 14px;
-  --radius-lg: 18px;
+  --radius-lg: 20px;
   --radius-pill: 999px;
 
-  /* Depth */
-  --shadow-xs: 0 1px 2px rgba(21, 36, 34, 0.05);
-  --shadow-sm: 0 2px 6px rgba(21, 36, 34, 0.06), 0 1px 2px rgba(21, 36, 34, 0.04);
-  --shadow-md: 0 10px 24px rgba(21, 36, 34, 0.12), 0 2px 6px rgba(21, 36, 34, 0.06);
-  --shadow-lg: 0 18px 42px rgba(21, 36, 34, 0.18), 0 4px 12px rgba(21, 36, 34, 0.08);
+  /* Refined soft Apple depth */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.1), 0 2px 6px rgba(0, 0, 0, 0.05);
+  --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.08);
 
-  /* Layout metrics */
+  /* Layout metrics & z-index hierarchy */
   --touch-min: 44px;
-  --header-height: 64px;
+  --header-height: 48px;
+  --bottom-nav-height: 58px;
   --z-header: 40;
-  --z-tabs: 35;
-  --z-sticky-cta: 30;
+  --z-sticky-cta: 45;
+  --z-bottom-nav: 50;
   --z-map-overlay: 500;
+  --z-map-controls: 550;
   --z-modal: 1100;
+  --z-alert: 1120;
   --z-map-fullscreen: 1150;
   --z-toast: 1200;
 }

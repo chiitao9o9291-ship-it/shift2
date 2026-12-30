@@ -1,30 +1,88 @@
-import { IconLock, IconMenu, IconRoute } from './Icons';
+import { addDays, formatJapaneseDate } from '../lib/date';
+import {
+  IconChevronDown,
+  IconChevronLeft,
+  IconChevronRight,
+  IconMoreHorizontal,
+  IconRoute,
+} from './Icons';
 
 interface HeaderProps {
-  onOpenPrivacyInfo: () => void;
+  selectedDate: string;
+  todayDate: string;
+  weekExpanded: boolean;
+  onToggleWeekExpanded: () => void;
+  onSelectDate: (dateKey: string) => void;
   onOpenMenu: () => void;
 }
 
-export function Header({ onOpenPrivacyInfo, onOpenMenu }: HeaderProps) {
+export function Header({
+  selectedDate,
+  todayDate,
+  weekExpanded,
+  onToggleWeekExpanded,
+  onSelectDate,
+  onOpenMenu,
+}: HeaderProps) {
+  const isTodaySelected = selectedDate === todayDate;
+
   return (
     <header className="app-header">
       <div className="app-header-inner">
         <div className="brand-group">
           <span className="brand-mark" aria-hidden="true">
-            <IconRoute size={18} />
+            <IconRoute size={17} />
           </span>
           <h1 className="brand-title">訪問ルート案メーカー</h1>
+        </div>
+
+        <div className="header-date-nav" aria-label="日付の切り替え">
           <button
-            id="privacy-status-btn"
+            id="header-prev-day"
             type="button"
-            className="privacy-badge"
-            onClick={onOpenPrivacyInfo}
-            title="データ保護についての説明を表示"
+            className="header-icon-btn"
+            onClick={() => onSelectDate(addDays(selectedDate, -1))}
+            aria-label="前の日へ"
           >
-            <IconLock size={12} />
-            <span className="privacy-text-long">端末内のみ保存・外部送信なし</span>
-            <span className="privacy-text-short">端末内のみ</span>
+            <IconChevronLeft size={19} />
           </button>
+
+          <button
+            id="header-date-toggle"
+            type="button"
+            className="header-date-pill"
+            aria-expanded={weekExpanded}
+            aria-controls="week-calendar-strip"
+            onClick={onToggleWeekExpanded}
+            title="週カレンダーを表示・非表示"
+          >
+            <span className="tabular">{formatJapaneseDate(selectedDate)}</span>
+            <IconChevronDown
+              size={15}
+              className={`header-date-chevron${weekExpanded ? ' expanded' : ''}`}
+            />
+          </button>
+
+          <button
+            id="header-next-day"
+            type="button"
+            className="header-icon-btn"
+            onClick={() => onSelectDate(addDays(selectedDate, 1))}
+            aria-label="次の日へ"
+          >
+            <IconChevronRight size={19} />
+          </button>
+
+          {!isTodaySelected && (
+            <button
+              id="week-today"
+              type="button"
+              className="header-today-btn"
+              onClick={() => onSelectDate(todayDate)}
+            >
+              今日
+            </button>
+          )}
         </div>
 
         <button
@@ -33,9 +91,9 @@ export function Header({ onOpenPrivacyInfo, onOpenMenu }: HeaderProps) {
           className="header-menu-btn"
           onClick={onOpenMenu}
           aria-label="メニューを開く"
+          title="メニュー・設定"
         >
-          <IconMenu size={19} />
-          <span>メニュー</span>
+          <IconMoreHorizontal size={20} />
         </button>
       </div>
     </header>
